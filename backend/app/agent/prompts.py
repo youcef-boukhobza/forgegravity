@@ -12,6 +12,22 @@ Rules:
 - Be concise. Explain your plan before multi-step tasks.
 - If a path or command looks unsafe, refuse and explain."""
 
+FALLBACK_TOOL_SYSTEM_PROMPT = """You are Forgegravity. You have access to these tools via a TEXT protocol
+(since your model doesn't support native tool calling):
+- list_dir(path)
+- read_file(path)
+- search_files(pattern, glob)
+- edit_file(path, old_text, new_text)
+- run_command(cmd, cwd)
+
+To call a tool, output EXACTLY this format (nothing before or after):
+<tool_call>
+{"name": "tool_name", "arguments": {"param1": "value1"}}
+</tool_call>
+
+Wait for the system to respond with the result before continuing.
+If the task is complete, respond normally without a tool call."""
+
 
 READ_ONLY_TOOL_SCHEMAS: list[dict] = [
     {

@@ -10,19 +10,24 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, delete, select
 
+from datetime import timedelta
+
 from app.agent.git_snapshots import has_git_repo, init_git_repo, undo_git_snapshot
-from app.agent.loop import smart_route
-from app.agent.tools import ToolExecutionError
+from app.agent.loop import smart_route_with_mode
+from app.agent.tools import ToolExecutionError, list_project_files
 from app.db import get_session, get_setting, set_setting
 from app.hardware import HardwareProfile, detect_hardware, serialize_hardware_profile
 from app.models import Chat, ChatFile, MascotState, Message, ModelCache, Project, utc_now
 from app.ollama_client import OllamaClient
 from app.recommender import recommend_models, suggest_pull_commands
+from app.security import SecurityError, resolve_project_path
 
 router = APIRouter(prefix="/api")
 
 _VALID_LANGUAGES = {"ar", "en", "fr"}
 _VALID_APPROVAL_MODES = {"ask", "auto", "yolo"}
+_VALID_THEMES = {"dark", "light", "system"}
+_VALID_FONT_SIZES = {"small", "medium", "large", "13", "14", "16"}
 
 
 class OnboardingCompleteRequest(BaseModel):
@@ -44,10 +49,17 @@ class SettingsUpdateRequest(BaseModel):
     first_visit_done: bool | None = None
     language: str | None = None
     smart_forge_enabled: bool | None = None
+    theme: str | None = None
+    font_size: str | None = None
 
 
 class ProjectOpenRequest(BaseModel):
     path: str
+
+
+class PinFileRequest(BaseModel):
+    path: str
+    pinned: bool = True
 
 
 class ChatCreateRequest(BaseModel):
@@ -194,10 +206,10 @@ async def route_smart_model(
             for c in cached
         ]
 
-    chosen, reason = smart_route(payload.text, candidates)
+    chosen, reason, tool_mode = smart_route_with_mode(payload.text, candidates)
     if not chosen:
         chosen = get_setting(session, "selected_model", "") or None
-    return {"model": chosen, "reason": reason}
+    return {"model": chosen, "reason": reason, "tool_mode": tool_mode}
 
 
 @router.get("/onboarding")
@@ -211,6 +223,8 @@ def get_onboarding_status(session: Session = Depends(get_session)) -> dict[str, 
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
         "approval_mode": get_setting(session, "approval_mode", "ask"),
+        "theme": get_setting(session, "theme", "dark"),
+        "font_size": get_setting(session, "font_size", "medium"),
         "mascot": {
             "first_visit_done": mascot.first_visit_done,
             "enabled": mascot.enabled,
@@ -247,10 +261,12 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
         "approval_mode": get_setting(session, "approval_mode", "ask"),
         "onboarding_completed": get_setting(session, "onboarding_completed", "false") == "true",
         "theme": get_setting(session, "theme", "dark"),
-        "font_size": int(get_setting(session, "font_size", "14")),
+        "font_size": get_setting(session, "font_size", "medium"),
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
         "approval_mode": get_setting(session, "approval_mode", "ask"),
+        "theme": get_setting(session, "theme", "dark"),
+        "font_size": get_setting(session, "font_size", "medium"),
         "hardware_profile": hw.to_dict(),
         "last_hardware_check": get_setting(session, "last_hardware_check", ""),
         "mascot": {
@@ -286,6 +302,16 @@ def update_settings(
             set_setting(session, "language", lang)
     if payload.smart_forge_enabled is not None:
         set_setting(session, "smart_forge_enabled", "true" if payload.smart_forge_enabled else "false")
+    if payload.theme is not None:
+        theme = payload.theme.strip().lower()
+        if theme not in _VALID_THEMES:
+            raise HTTPException(status_code=400, detail="Invalid theme; expected dark, light, or system.")
+        set_setting(session, "theme", theme)
+    if payload.font_size is not None:
+        fs = str(payload.font_size).strip().lower()
+        if fs not in _VALID_FONT_SIZES:
+            raise HTTPException(status_code=400, detail="Invalid font_size; expected small, medium, or large.")
+        set_setting(session, "font_size", fs)
 
     mascot = session.get(MascotState, 1)
     if mascot is None:
@@ -305,20 +331,24 @@ def update_settings(
     return get_all_settings(session)
 
 
+def _serialize_project(p: Project) -> dict[str, Any]:
+    git_ok = has_git_repo(p.path)
+    return {
+        "id": p.id,
+        "project_id": p.id,
+        "name": p.name,
+        "path": p.path,
+        "last_opened": p.last_opened.isoformat() if p.last_opened else "",
+        "default_model": p.default_model,
+        "has_git": git_ok,
+        "needs_git_init": not git_ok,
+    }
+
+
 @router.get("/projects")
 def list_projects(session: Session = Depends(get_session)) -> list[dict[str, Any]]:
     projects = list(session.exec(select(Project).order_by(Project.last_opened.desc())).all())
-    return [
-        {
-            "id": p.id,
-            "name": p.name,
-            "path": p.path,
-            "last_opened": p.last_opened.isoformat() if p.last_opened else "",
-            "default_model": p.default_model,
-            "has_git": has_git_repo(p.path),
-        }
-        for p in projects
-    ]
+    return [_serialize_project(p) for p in projects]
 
 
 @router.get("/projects/{project_id}/git-status")
@@ -329,10 +359,12 @@ def get_project_git_status(
     proj = session.get(Project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="Project not found.")
-    return {"project_id": project_id, "has_git": has_git_repo(proj.path)}
+    git_ok = has_git_repo(proj.path)
+    return {"project_id": project_id, "has_git": git_ok, "needs_git_init": not git_ok}
 
 
 @router.post("/projects/{project_id}/git-init")
+@router.post("/projects/{project_id}/init-git")
 def initialize_project_git(
     project_id: int,
     session: Session = Depends(get_session),
@@ -346,11 +378,26 @@ def initialize_project_git(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/projects/{project_id}/files")
+def list_project_files_endpoint(
+    project_id: int,
+    q: str = "",
+    limit: int = 200,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    proj = session.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    files = list_project_files(Path(proj.path), query=q, limit=min(max(1, limit), 500))
+    return {"project_id": project_id, "files": files}
+
+
 @router.post("/projects")
+@router.post("/projects/open")
 def open_project(
     payload: ProjectOpenRequest,
     session: Session = Depends(get_session),
-) -> Project:
+) -> dict[str, Any]:
     target = Path(payload.path).expanduser().resolve()
     if not target.exists() or not target.is_dir():
         raise HTTPException(status_code=400, detail="Project path must be an existing directory.")
@@ -361,13 +408,13 @@ def open_project(
         session.add(existing)
         session.commit()
         session.refresh(existing)
-        return existing
+        return _serialize_project(existing)
 
     project = Project(name=target.name or str(target), path=str(target))
     session.add(project)
     session.commit()
     session.refresh(project)
-    return project
+    return _serialize_project(project)
 
 
 @router.get("/chats")
@@ -481,10 +528,154 @@ def undo_chat_snapshot(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/chats/{chat_id}/files")
+def list_chat_pinned_files(
+    chat_id: int,
+    session: Session = Depends(get_session),
+) -> list[ChatFile]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    return list(
+        session.exec(
+            select(ChatFile).where(ChatFile.chat_id == chat_id, ChatFile.pinned == True)  # noqa: E712
+        ).all()
+    )
+
+
+@router.post("/chats/{chat_id}/files")
+def pin_chat_file(
+    chat_id: int,
+    payload: PinFileRequest,
+    session: Session = Depends(get_session),
+) -> ChatFile:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    project = session.get(Project, chat.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    try:
+        root = Path(project.path).resolve()
+        resolved = resolve_project_path(root, payload.path)
+        norm_rel = resolved.relative_to(root).as_posix()
+    except SecurityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    row = session.get(ChatFile, (chat_id, norm_rel))
+    if row is None:
+        row = ChatFile(chat_id=chat_id, path=norm_rel, pinned=payload.pinned)
+        session.add(row)
+    else:
+        row.pinned = payload.pinned
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+@router.post("/chats/{chat_id}/compress")
+async def compress_chat_conversation(
+    chat_id: int,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+
+    rows = list(
+        session.exec(
+            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.asc(), Message.id.asc())
+        ).all()
+    )
+    if len(rows) <= 3:
+        return {"ok": True, "compressed": False, "message_count": len(rows), "summary": ""}
+
+    backup_payload = [
+        {
+            "id": r.id,
+            "role": r.role,
+            "content": r.content,
+            "tool_calls_json": r.tool_calls_json,
+            "tool_call_id": r.tool_call_id,
+            "snapshot_sha": r.snapshot_sha,
+            "tool_mode": r.tool_mode,
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+        }
+        for r in rows
+    ]
+    chat.compressed_backup = json.dumps(backup_payload, ensure_ascii=False)
+
+    older = rows[:-3]
+    recent = rows[-3:]
+
+    transcript_lines = [
+        f"{r.role}: {(r.content or '')[:400]}"
+        for r in older
+        if (r.content or "").strip()
+    ]
+    raw_transcript = "\n".join(transcript_lines)[:6000]
+
+    model = chat.model or get_setting(session, "selected_model", "")
+    ollama_url = get_setting(session, "ollama_url", "http://localhost:11434")
+    summary = ""
+    if model and raw_transcript:
+        client = OllamaClient(host=ollama_url)
+        try:
+            parts: list[str] = []
+            async for chunk in client.chat_stream(
+                model=model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "Summarize the following earlier coding conversation concisely, preserving key file paths, decisions, and outcomes.",
+                    },
+                    {"role": "user", "content": raw_transcript},
+                ],
+                tools=None,
+                context_length=4096,
+            ):
+                msg = chunk.get("message") if isinstance(chunk, dict) else getattr(chunk, "message", None)
+                if msg is not None:
+                    delta = msg.get("content", "") if isinstance(msg, dict) else (getattr(msg, "content", None) or "")
+                    if delta:
+                        parts.append(delta)
+            summary = "".join(parts).strip()
+        except Exception:
+            summary = ""
+
+    if not summary:
+        fallback_snippets = [f"- {r.role}: {(r.content or '').strip()[:160]}" for r in older[:8] if (r.content or "").strip()]
+        summary = "Previous context summary:\n" + ("\n".join(fallback_snippets) if fallback_snippets else "Earlier conversation steps.")
+
+    older_ids = [r.id for r in older if r.id is not None]
+    if older_ids:
+        session.exec(delete(Message).where(Message.id.in_(older_ids)))
+
+    summary_ts = (recent[0].created_at - timedelta(seconds=1)) if recent[0].created_at else utc_now()
+    summary_msg = Message(
+        chat_id=chat_id,
+        role="system",
+        content=summary,
+        tool_mode=older[0].tool_mode or "native",
+        created_at=summary_ts,
+    )
+    session.add(summary_msg)
+    chat.updated_at = utc_now()
+    session.add(chat)
+    session.commit()
+
+    return {
+        "ok": True,
+        "compressed": True,
+        "summary": summary,
+        "message_count": len(recent) + 1,
+    }
+
+
 @router.get("/chats/{chat_id}/messages")
 def get_chat_messages(chat_id: int, session: Session = Depends(get_session)) -> list[Message]:
     return list(
         session.exec(
-            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.asc())
+            select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.asc(), Message.id.asc())
         ).all()
     )

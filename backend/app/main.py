@@ -16,10 +16,12 @@ from sqlmodel import Session, select
 
 from app.agent.git_snapshots import has_git_repo
 from app.agent.loop import run_react_loop
+from app.config import settings as app_settings
 from app.db import get_engine, get_setting, init_db
-from app.models import Chat, Message, Project, utc_now
+from app.models import Chat, ChatFile, Message, ModelCache, Project, utc_now
 from app.ollama_client import OllamaClient
 from app.routes.api import router as api_router
+from app.security import SecurityError, resolve_project_path
 
 
 @asynccontextmanager
@@ -108,6 +110,30 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             ollama_url = get_setting(session, "ollama_url", "http://localhost:11434")
             context_length = int(get_setting(session, "context_length", "32768"))
             approval_mode = get_setting(session, "approval_mode", "ask")
+            cached_model = session.get(ModelCache, model)
+            cached_supports_tools: bool | None = (
+                bool(cached_model.supports_tools) if cached_model is not None else None
+            )
+
+            project_root = Path(project.path)
+
+            mentioned_raw = data.get("mentioned_files") or []
+            if isinstance(mentioned_raw, list):
+                for raw_path in mentioned_raw:
+                    rel_str = str(raw_path or "").strip()
+                    if not rel_str:
+                        continue
+                    try:
+                        resolved_file = resolve_project_path(project_root, rel_str)
+                    except SecurityError:
+                        continue
+                    if resolved_file.exists() and resolved_file.is_file():
+                        norm_rel = resolved_file.relative_to(project_root.resolve()).as_posix()
+                        existing_cf = session.get(ChatFile, (chat_id, norm_rel))
+                        if existing_cf is None:
+                            session.add(ChatFile(chat_id=chat_id, path=norm_rel, pinned=True))
+                        else:
+                            existing_cf.pinned = True
 
             prior_rows = session.exec(
                 select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.asc())
@@ -131,7 +157,45 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             chat_title = chat.title
             session.commit()
 
-            project_root = Path(project.path)
+            pinned_rows = session.exec(
+                select(ChatFile).where(ChatFile.chat_id == chat_id, ChatFile.pinned == True)  # noqa: E712
+            ).all()
+            pinned_files: list[dict[str, str]] = []
+            for pf in pinned_rows:
+                try:
+                    p_target = resolve_project_path(project_root, pf.path)
+                    if p_target.exists() and p_target.is_file():
+                        raw_bytes = p_target.read_bytes()[: app_settings.max_pinned_file_bytes]
+                        pinned_files.append(
+                            {
+                                "path": pf.path,
+                                "content": raw_bytes.decode("utf-8", errors="replace"),
+                            }
+                        )
+                except Exception:
+                    continue
+
+        client = OllamaClient(host=ollama_url)
+        if cached_supports_tools is None:
+            try:
+                supports_native_tools = await client.check_model_supports_tools(model)
+            except Exception:
+                supports_native_tools = True
+        else:
+            supports_native_tools = cached_supports_tools
+
+        tool_mode = "native" if supports_native_tools else "text_based"
+
+        # Update user message tool_mode record
+        with Session(get_engine()) as mode_session:
+            db_user_msg = mode_session.exec(
+                select(Message)
+                .where(Message.chat_id == chat_id, Message.role == "user")
+                .order_by(Message.id.desc())
+            ).first()
+            if db_user_msg is not None:
+                db_user_msg.tool_mode = tool_mode
+                mode_session.commit()
 
         await emit(
             {
@@ -140,11 +204,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "title": chat_title,
                 "model": model,
                 "has_git": has_git_repo(project_root),
+                "tool_mode": tool_mode,
             }
         )
 
         cancel_event = asyncio.Event()
-        client = OllamaClient(host=ollama_url)
 
         async def request_approval(req_data: dict[str, Any]) -> dict[str, Any]:
             request_id = f"req_{uuid.uuid4().hex[:10]}"
@@ -179,6 +243,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     approval_mode=approval_mode,
                     request_approval=request_approval,
                     turn_number=turn_number,
+                    supports_native_tools=supports_native_tools,
+                    pinned_files=pinned_files,
                 )
                 with Session(get_engine()) as save_session:
                     for msg in generated:
@@ -191,6 +257,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                                 tool_calls_json=tc_json,
                                 tool_call_id=msg.get("tool_call_id"),
                                 snapshot_sha=msg.get("snapshot_sha"),
+                                tool_mode=msg.get("tool_mode", tool_mode),
                             )
                         )
                     db_chat = save_session.get(Chat, chat_id)

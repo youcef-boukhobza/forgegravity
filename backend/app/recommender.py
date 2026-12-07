@@ -37,6 +37,10 @@ class RecommendedModel:
     fit_reason: str
     recommended: bool
     supports_tools: bool = True
+    supports_native_tools: bool = True
+    tool_mode: str = "native"  # "native" | "text_based"
+    recommended_tool_mode: str = "native"
+    vram_fit_class: str = "perfect"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -151,12 +155,14 @@ def recommend_models(
     for m in models:
         ctx = suggest_context(m, hardware, m.modelfile_num_ctx)
         est_vram = estimate_vram_gb(m, ctx)
+        vram_fit, vram_reason = classify_model(m, hardware, ctx)
+        tool_mode = "native" if m.supports_tools else "text_based"
         if not m.supports_tools:
             fit_class = "no_tools"
-            fit_reason = "⚠️ لا يدعم الأدوات (لن يعمل مع Forgegravity)"
+            fit_reason = "⚡ يعمل عبر الأدوات النصية (Text-Based)"
             is_rec = False
         else:
-            fit_class, fit_reason = classify_model(m, hardware, ctx)
+            fit_class, fit_reason = vram_fit, vram_reason
             is_coder = any(tok in m.name.lower() for tok in ("coder", "deepseek", "codellama", "starcoder"))
             is_rec = fit_class == "perfect" and is_coder
         items.append(
@@ -175,15 +181,24 @@ def recommend_models(
                 fit_reason=fit_reason,
                 recommended=is_rec,
                 supports_tools=m.supports_tools,
+                supports_native_tools=m.supports_tools,
+                tool_mode=tool_mode,
+                recommended_tool_mode=tool_mode,
+                vram_fit_class=vram_fit,
             )
         )
 
-    # If no coder model is in perfect fit, mark the top 'perfect' tool-supporting model as recommended
+    # If no coder model is in perfect fit, mark top 'perfect' native model, else best text_based model
     if items and not any(x.recommended for x in items):
         for item in items:
             if item.fit_class == "perfect" and item.supports_tools:
                 item.recommended = True
                 break
+        if not any(x.recommended for x in items):
+            for item in items:
+                if item.vram_fit_class == "perfect":
+                    item.recommended = True
+                    break
 
     items.sort(key=lambda x: (_FIT_ORDER.get(x.fit_class, 9), not x.recommended, -x.size_bytes))
     return items

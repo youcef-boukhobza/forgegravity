@@ -12,7 +12,15 @@ import { MascotController } from "@/components/mascot/MascotController";
 import { OnboardingWizard } from "@/components/onboarding/OnboardingWizard";
 import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
 import { AmbientBackground } from "@/components/ui/AmbientBackground";
-import { useAppStore } from "@/store/appStore";
+import { CommandPalette } from "@/components/ui/CommandPalette";
+import { KeyboardShortcutsDialog } from "@/components/ui/KeyboardShortcutsDialog";
+import {
+  applyFontSizeToDom,
+  applyThemeToDom,
+  normalizeFontSize,
+  type ThemeMode,
+  useAppStore,
+} from "@/store/appStore";
 
 const queryClient = new QueryClient();
 
@@ -23,16 +31,24 @@ function ForgeAppShell() {
     language,
     setConfig,
     setLanguage,
+    setTheme,
+    setFontSize,
+    setMascotSounds,
     setHardwareProfile,
     setActiveProject,
+    setProjects,
+    setProjectFiles,
     setProjectHasGit,
     setGitWarningVisible,
     setActiveChatId,
     setActiveChatModel,
+    setActiveToolMode,
     setChats,
     setAvailableModels,
     setWsConnected,
     setActiveCommandApproval,
+    setPinnedFiles,
+    clearMessages,
     appendToken,
     addToolCall,
     attachDiffApproval,
@@ -40,12 +56,21 @@ function ForgeAppShell() {
     attachSnapshotSha,
     finishAssistantMessage,
     appendErrorMessage,
+    setCommandPaletteOpen,
+    setOpenProjectModalOpen,
+    setShortcutsOpen,
   } = useAppStore();
 
   const [forceWizard, setForceWizard] = useState(false);
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"models" | "appearance">("models");
 
-  // Initial bootstrap: fetch onboarding status + active project + hardware profile
+  const openSettings = (tab: "models" | "appearance" = "models") => {
+    setSettingsTab(tab);
+    setModelSettingsOpen(true);
+  };
+
+  // Initial bootstrap: fetch onboarding status + projects + hardware profile
   // Always opens on a fresh empty chat (never auto-opens an old chat)
   useEffect(() => {
     let active = true;
@@ -64,6 +89,14 @@ function ForgeAppShell() {
         }
         setLanguage(lang);
 
+        const themeVal: ThemeMode = onboarding.theme ?? "dark";
+        const fontVal = normalizeFontSize(onboarding.font_size);
+        setTheme(themeVal);
+        setFontSize(fontVal);
+        applyThemeToDom(themeVal);
+        applyFontSizeToDom(fontVal);
+        setMascotSounds(Boolean(onboarding.mascot?.sounds));
+
         setConfig({
           onboardingCompleted: onboarding.onboarding_completed,
           ollamaUrl: onboarding.ollama_url,
@@ -72,8 +105,12 @@ function ForgeAppShell() {
           language: lang,
           smartForgeEnabled: onboarding.smart_forge_enabled ?? true,
           approvalMode: onboarding.approval_mode ?? "ask",
+          theme: themeVal,
+          fontSize: fontVal,
+          mascotSounds: Boolean(onboarding.mascot?.sounds),
         });
         setHardwareProfile(hardware);
+        setProjects(projects);
 
         let projectId: number | undefined;
         if (projects.length > 0) {
@@ -86,15 +123,18 @@ function ForgeAppShell() {
           });
         }
 
-        // Load chats for sidebar and models for TopBar dropdown without opening any old chat
-        const [chatList, modelDiscovery] = await Promise.allSettled([
+        const [chatList, modelDiscovery, filesRes] = await Promise.allSettled([
           api.listChats(projectId),
           api.getModels(onboarding.ollama_url, false),
+          projectId ? api.getProjectFiles(projectId) : Promise.resolve({ project_id: 0, files: [] }),
         ]);
         if (!active) return;
 
         if (chatList.status === "fulfilled") {
           setChats(chatList.value);
+        }
+        if (filesRes.status === "fulfilled") {
+          setProjectFiles(filesRes.value.files);
         }
         if (modelDiscovery.status === "fulfilled") {
           setAvailableModels(modelDiscovery.value.models);
@@ -102,18 +142,22 @@ function ForgeAppShell() {
           const selectedMeta = modelDiscovery.value.models.find(
             (m) => m.name === currentSelected
           );
-          if (!selectedMeta || selectedMeta.supports_tools === false) {
-            const bestToolModel =
-              modelDiscovery.value.models.find(
-                (m) => m.recommended && m.supports_tools !== false
-              ) ??
-              modelDiscovery.value.models.find((m) => m.supports_tools !== false);
-            if (bestToolModel) {
+          if (!selectedMeta && modelDiscovery.value.models.length > 0) {
+            const bestModel =
+              modelDiscovery.value.models.find((m) => m.recommended && m.supports_tools !== false) ??
+              modelDiscovery.value.models.find((m) => m.supports_tools !== false) ??
+              modelDiscovery.value.models[0];
+            if (bestModel) {
               setConfig({
-                selectedModel: bestToolModel.name,
-                contextLength: bestToolModel.suggested_context,
+                selectedModel: bestModel.name,
+                contextLength: bestModel.suggested_context,
               });
+              setActiveToolMode(bestModel.tool_mode ?? (bestModel.supports_tools ? "native" : "text_based"));
             }
+          } else if (selectedMeta) {
+            setActiveToolMode(
+              selectedMeta.tool_mode ?? (selectedMeta.supports_tools ? "native" : "text_based")
+            );
           }
         }
       } catch {
@@ -128,24 +172,97 @@ function ForgeAppShell() {
   }, [
     i18n,
     setLanguage,
+    setTheme,
+    setFontSize,
+    setMascotSounds,
     setConfig,
     setHardwareProfile,
     setActiveProject,
+    setProjects,
+    setProjectFiles,
     setChats,
     setAvailableModels,
+    setActiveToolMode,
   ]);
 
-  // Refresh chats & models when wizard finishes
+  // Global Hotkeys: Ctrl+K, Ctrl+N, Ctrl+O, Ctrl+,, Ctrl+/, Esc
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const open = useAppStore.getState().commandPaletteOpen;
+        setCommandPaletteOpen(!open);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        setOpenProjectModalOpen(true);
+        return;
+      }
+      if (mod && e.key === ",") {
+        e.preventDefault();
+        openSettings("models");
+        return;
+      }
+      if (mod && e.key === "/") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        const st = useAppStore.getState();
+        void api
+          .createChat(st.activeProject?.id, t("sidebar.untitled"), st.selectedModel || undefined)
+          .then(async (created) => {
+            setActiveChatId(created.id);
+            setActiveChatModel(created.model);
+            setPinnedFiles([]);
+            clearMessages();
+            const list = await api.listChats(st.activeProject?.id);
+            setChats(list);
+          })
+          .catch(() => {});
+        return;
+      }
+      if (e.key === "Escape") {
+        if (useAppStore.getState().commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    t,
+    setCommandPaletteOpen,
+    setOpenProjectModalOpen,
+    setShortcutsOpen,
+    setActiveChatId,
+    setActiveChatModel,
+    setPinnedFiles,
+    clearMessages,
+    setChats,
+  ]);
+
+  // Refresh chats, files, and models when wizard finishes
   const handleWizardComplete = async () => {
     setForceWizard(false);
     const state = useAppStore.getState();
     try {
-      const [chatList, modelDiscovery] = await Promise.allSettled([
+      const [chatList, modelDiscovery, filesRes] = await Promise.allSettled([
         api.listChats(state.activeProject?.id),
         api.getModels(state.ollamaUrl, false),
+        state.activeProject?.id
+          ? api.getProjectFiles(state.activeProject.id)
+          : Promise.resolve({ project_id: 0, files: [] }),
       ]);
       if (chatList.status === "fulfilled") {
         setChats(chatList.value);
+      }
+      if (filesRes.status === "fulfilled") {
+        setProjectFiles(filesRes.value.files);
       }
       if (modelDiscovery.status === "fulfilled") {
         setAvailableModels(modelDiscovery.value.models);
@@ -168,6 +285,9 @@ function ForgeAppShell() {
           setActiveChatModel(evt.model);
           if (typeof evt.has_git === "boolean") {
             setProjectHasGit(evt.has_git);
+          }
+          if (evt.tool_mode) {
+            setActiveToolMode(evt.tool_mode);
           }
           void api
             .listChats(useAppStore.getState().activeProject?.id)
@@ -204,6 +324,9 @@ function ForgeAppShell() {
         case "tool_result":
           resolveToolCall(evt.call_id, evt.result, evt.error);
           break;
+        case "tool_parse_warning":
+          toast.warning(t("chat.tool_parse_warning"));
+          break;
         case "snapshot":
           attachSnapshotSha(evt.sha);
           break;
@@ -237,6 +360,7 @@ function ForgeAppShell() {
     setWsConnected,
     setActiveChatId,
     setActiveChatModel,
+    setActiveToolMode,
     setProjectHasGit,
     setGitWarningVisible,
     setActiveCommandApproval,
@@ -268,17 +392,23 @@ function ForgeAppShell() {
         <>
           <TopBar
             onOpenSetup={() => setForceWizard(true)}
-            onOpenModelSettings={() => setModelSettingsOpen(true)}
+            onOpenModelSettings={() => openSettings("models")}
           />
           <div className="relative z-10 flex min-h-[calc(100vh-76px)] items-start gap-2">
             <ChatSidebar />
-            <ChatView onOpenModelSettings={() => setModelSettingsOpen(true)} />
+            <ChatView onOpenModelSettings={() => openSettings("models")} />
           </div>
-          <MascotController onOpenSettings={() => setModelSettingsOpen(true)} />
+          <MascotController onOpenSettings={() => openSettings("models")} />
           <ModelSettingsDialog
             open={modelSettingsOpen}
+            initialTab={settingsTab}
             onClose={() => setModelSettingsOpen(false)}
           />
+          <CommandPalette
+            onOpenSettings={openSettings}
+            onOpenSetup={() => setForceWizard(true)}
+          />
+          <KeyboardShortcutsDialog />
         </>
       )}
 

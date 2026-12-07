@@ -44,6 +44,11 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
         msg_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(messages)")).fetchall()}
         if msg_cols and "snapshot_sha" not in msg_cols:
             conn.execute(text("ALTER TABLE messages ADD COLUMN snapshot_sha TEXT"))
+        if msg_cols and "tool_mode" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN tool_mode TEXT DEFAULT 'native'"))
+        chat_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(chats)")).fetchall()}
+        if chat_cols and "compressed_backup" not in chat_cols:
+            conn.execute(text("ALTER TABLE chats ADD COLUMN compressed_backup TEXT"))
 
     with Session(engine) as session:
         defaults = {
@@ -53,7 +58,7 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             "context_length": str(settings.default_context_length),
             "approval_mode": "ask",
             "theme": "dark",
-            "font_size": "14",
+            "font_size": "medium",
             "language": "ar",
             "smart_forge_enabled": "true",
             "hardware_profile_json": "",

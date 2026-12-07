@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Check,
   ChevronDown,
+  Command,
   Cpu,
   Flame,
-  Folder,
+  Keyboard,
+  Minimize2,
   Monitor,
   PanelLeft,
   RefreshCw,
@@ -18,8 +20,18 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
+import { hydrateMessages } from "@/components/chat/ChatSidebar";
+import { ProjectSwitcher } from "@/components/chat/ProjectSwitcher";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { type ApprovalMode, useAppStore } from "@/store/appStore";
+
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1000) {
+    const k = tokens / 1000;
+    return `${k >= 10 ? Math.round(k) : k.toFixed(1)}K`;
+  }
+  return String(tokens);
+}
 
 interface TopBarProps {
   onOpenSetup: () => void;
@@ -33,6 +45,7 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
     activeChatId,
     activeChatModel,
     selectedModel,
+    contextLength,
     availableModels,
     smartForgeEnabled,
     approvalMode,
@@ -40,20 +53,66 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
     wsConnected,
     hardwareProfile,
     isStreaming,
+    messages,
+    modelDropdownOpen,
     setSidebarOpen,
     setSmartForgeEnabled,
     setApprovalMode,
+    setModelDropdownOpen,
+    setCommandPaletteOpen,
+    setShortcutsOpen,
     setConfig,
     setActiveChatModel,
+    setActiveToolMode,
+    setMessages,
     clearMessages,
     setChats,
   } = useAppStore();
 
   const [hwHover, setHwHover] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [compressing, setCompressing] = useState(false);
 
-  const toolCapableModels = availableModels.filter((m) => m.supports_tools !== false);
   const displayModel = (activeChatId && activeChatModel) || selectedModel;
+  const activeModelMeta = availableModels.find((m) => m.name === displayModel);
+  const isTextBased = Boolean(
+    activeModelMeta &&
+      (activeModelMeta.tool_mode === "text_based" ||
+        activeModelMeta.supports_native_tools === false ||
+        activeModelMeta.supports_tools === false)
+  );
+
+  const estimatedTokens = useMemo(() => {
+    let chars = 0;
+    for (const m of messages) {
+      chars += (m.content || "").length;
+      if (m.toolCalls) {
+        for (const tc of m.toolCalls) {
+          chars += tc.name.length + JSON.stringify(tc.args || {}).length;
+          if (tc.result) chars += tc.result.length;
+          if (tc.error) chars += tc.error.length;
+        }
+      }
+    }
+    return Math.ceil(chars / 4);
+  }, [messages]);
+
+  const tokenRatio = contextLength > 0 ? estimatedTokens / contextLength : 0;
+  const showCompressButton = Boolean(activeChatId) && messages.length > 3 && tokenRatio >= 0.95;
+
+  const handleCompressContext = async () => {
+    if (!activeChatId || compressing || isStreaming) return;
+    setCompressing(true);
+    try {
+      const res = await api.compressChat(activeChatId);
+      const rows = await api.getChatMessages(activeChatId);
+      setMessages(hydrateMessages(rows));
+      toast.success(t("topbar.compress_success", { count: res.message_count }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.generic"));
+    } finally {
+      setCompressing(false);
+    }
+  };
 
   const gpuSummary = hardwareProfile
     ? hardwareProfile.gpu_name
@@ -66,13 +125,18 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
     : t("topbar.checking_hardware");
 
   const handleSelectModelFromDropdown = async (modelName: string, suggestedCtx: number) => {
-    setModelMenuOpen(false);
+    setModelDropdownOpen(false);
+    const meta = availableModels.find((m) => m.name === modelName);
+    const isText = Boolean(
+      meta && (meta.tool_mode === "text_based" || meta.supports_native_tools === false || meta.supports_tools === false)
+    );
     try {
       await api.updateSettings({
         selected_model: modelName,
         context_length: suggestedCtx,
       });
       setConfig({ selectedModel: modelName, contextLength: suggestedCtx });
+      setActiveToolMode(isText ? "text_based" : "native");
 
       if (activeChatId) {
         await api.updateChat(activeChatId, { model: modelName });
@@ -80,7 +144,11 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
         const list = await api.listChats(activeProject?.id);
         setChats(list);
       }
-      toast.success(t("chat.model_switched", { model: modelName }));
+      if (isText) {
+        toast.info(t("models.text_based_selected_toast"));
+      } else {
+        toast.success(t("chat.model_switched", { model: modelName }));
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
     }
@@ -148,18 +216,10 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
           <span className="font-semibold tracking-tight text-white">{t("app.name")}</span>
         </div>
 
-        {activeProject && (
-          <div
-            title={activeProject.path}
-            className="hidden items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[12.5px] text-[#D1D5DB] md:flex"
-          >
-            <Folder className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
-            <span className="max-w-[140px] truncate font-mono">{activeProject.name}</span>
-          </div>
-        )}
+        <ProjectSwitcher />
 
         {/* Model switcher dropdown next to project name */}
-        <Popover.Root open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
+        <Popover.Root open={modelDropdownOpen} onOpenChange={setModelDropdownOpen}>
           <Popover.Trigger asChild>
             <button
               type="button"
@@ -173,9 +233,18 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
                 aria-label={wsConnected ? t("topbar.ws_connected") : t("topbar.ws_disconnected")}
               />
               <Cpu className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
-              <span className="max-w-[150px] truncate font-mono">
+              <span className="max-w-[140px] truncate font-mono">
                 {displayModel || t("topbar.no_model")}
               </span>
+              {displayModel && isTextBased && (
+                <span
+                  title={t("topbar.text_based_tooltip")}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FCD34D]"
+                >
+                  <Zap className="h-2.5 w-2.5" />
+                  <span>{t("topbar.text_based_badge")}</span>
+                </span>
+              )}
               <ChevronDown className="h-3.5 w-3.5 text-[#9CA3AF]" />
             </button>
           </Popover.Trigger>
@@ -185,20 +254,24 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
               side="bottom"
               align="start"
               sideOffset={8}
-              className="glass-elevated z-50 w-72 p-1.5 !rounded-2xl shadow-2xl outline-none"
+              className="glass-elevated z-50 w-76 p-1.5 !rounded-2xl shadow-2xl outline-none"
             >
               <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
                 {t("topbar.select_model")}
               </div>
 
-              {toolCapableModels.length === 0 ? (
+              {availableModels.length === 0 ? (
                 <div className="px-3 py-2 text-[12.5px] text-[#9CA3AF]">
                   {t("topbar.no_tool_models")}
                 </div>
               ) : (
                 <div className="max-h-64 space-y-0.5 overflow-y-auto">
-                  {toolCapableModels.map((m) => {
+                  {availableModels.map((m) => {
                     const isSelected = displayModel === m.name;
+                    const textMode =
+                      m.tool_mode === "text_based" ||
+                      m.supports_native_tools === false ||
+                      m.supports_tools === false;
                     return (
                       <button
                         key={m.name}
@@ -211,9 +284,17 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
                         }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-mono font-medium">{m.name}</p>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                textMode ? "bg-[#FBBF24]" : "bg-[#4ADE80]"
+                              }`}
+                            />
+                            <p className="truncate font-mono font-medium">{m.name}</p>
+                          </div>
                           <p className="text-[11px] text-[#9CA3AF]">
-                            {m.parameter_size ?? "?"} · {m.size_gb} GB
+                            {m.parameter_size ?? "?"} · {m.size_gb} GB ·{" "}
+                            {textMode ? t("topbar.text_based_badge") : t("models.native_badge")}
                           </p>
                         </div>
                         {isSelected && <Check className="h-4 w-4 shrink-0 text-[#FF7A45]" />}
@@ -228,7 +309,7 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
               <button
                 type="button"
                 onClick={() => {
-                  setModelMenuOpen(false);
+                  setModelDropdownOpen(false);
                   onOpenModelSettings();
                 }}
                 className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-[#FF9E6E] transition hover:bg-white/[0.07]"
@@ -239,6 +320,38 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
+
+        {/* Context Token Counter + Compress at >= 95% */}
+        <div className="flex items-center gap-1.5">
+          <span
+            data-testid="context-token-counter"
+            className={`rounded-full border px-2.5 py-1 font-mono text-[11px] transition ${
+              tokenRatio >= 0.95
+                ? "border-[#F87171]/45 bg-[#F87171]/15 text-[#FCA5A5]"
+                : tokenRatio >= 0.8
+                  ? "border-[#FBBF24]/45 bg-[#FBBF24]/15 text-[#FCD34D]"
+                  : "border-white/10 bg-white/[0.03] text-[#9CA3AF]"
+            }`}
+          >
+            {t("topbar.context_tokens", {
+              used: formatCompactTokens(estimatedTokens),
+              max: formatCompactTokens(contextLength),
+            })}
+          </span>
+
+          {showCompressButton && (
+            <GlassButton
+              variant="glass"
+              size="sm"
+              disabled={compressing || isStreaming}
+              onClick={() => void handleCompressContext()}
+              className="border-[#F87171]/40 text-[#FCA5A5] hover:bg-[#F87171]/15"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span>{compressing ? t("topbar.compressing") : t("topbar.compress")}</span>
+            </GlassButton>
+          )}
+        </div>
 
         {/* Reset Context button */}
         <GlassButton
@@ -354,6 +467,24 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
             </div>
           )}
         </div>
+
+        <GlassButton
+          variant="icon"
+          aria-label={t("topbar.command_palette")}
+          onClick={() => setCommandPaletteOpen(true)}
+          title={t("topbar.command_palette")}
+        >
+          <Command className="h-4 w-4" />
+        </GlassButton>
+
+        <GlassButton
+          variant="icon"
+          aria-label={t("topbar.shortcuts")}
+          onClick={() => setShortcutsOpen(true)}
+          title={t("topbar.shortcuts")}
+        >
+          <Keyboard className="h-4 w-4" />
+        </GlassButton>
 
         <GlassButton
           variant="ghost"

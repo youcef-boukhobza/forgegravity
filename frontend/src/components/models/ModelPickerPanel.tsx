@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   AlertTriangle,
-  Ban,
   ChevronDown,
   Cpu,
   Flame,
@@ -10,6 +9,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Terminal,
+  Zap,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -137,7 +137,6 @@ export function ModelPickerPanel({
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [pullSuggestions, setPullSuggestions] = useState<PullSuggestion[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [noToolsWarning, setNoToolsWarning] = useState<string | null>(null);
   const [showManualCtx, setShowManualCtx] = useState(false);
   const [pendingWarningModel, setPendingWarningModel] = useState<OllamaModel | null>(null);
 
@@ -166,21 +165,17 @@ export function ModelPickerPanel({
         setAvailableModels(res.models);
         setPullSuggestions(res.pull_suggestions);
 
-        // Preserve existing selection only if still installed AND supports tools
-        const existing = res.models.find(
-          (m) => m.name === selectedModel && m.supports_tools !== false
-        );
+        // Preserve existing selection if still installed; otherwise prefer recommended native, then any installed model
+        const existing = res.models.find((m) => m.name === selectedModel);
         if (existing) {
           onSelectModel(existing.name, existing.suggested_context);
-        } else {
-          const toolCapable = res.models.filter((m) => m.supports_tools !== false);
-          if (toolCapable.length > 0) {
-            const best =
-              toolCapable.find((m) => m.recommended) ??
-              toolCapable.find((m) => m.fit_class === "perfect") ??
-              toolCapable[0];
-            onSelectModel(best.name, best.suggested_context);
-          }
+        } else if (res.models.length > 0) {
+          const best =
+            res.models.find((m) => m.recommended && m.supports_tools !== false) ??
+            res.models.find((m) => m.fit_class === "perfect" && m.supports_tools !== false) ??
+            res.models.find((m) => m.recommended) ??
+            res.models[0];
+          onSelectModel(best.name, best.suggested_context);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : t("errors.load_models_failed"));
@@ -209,44 +204,44 @@ export function ModelPickerPanel({
     }
   }, [pendingWarningModel]);
 
+  const isTooBigModel = (model: OllamaModel): boolean =>
+    model.fit_class === "too_big" || model.vram_fit_class === "too_big";
+
+  const isTextBasedModel = (model: OllamaModel): boolean =>
+    model.tool_mode === "text_based" ||
+    model.supports_native_tools === false ||
+    model.supports_tools === false;
+
   const handleCardSelect = (model: OllamaModel) => {
-    if (model.supports_tools === false || model.fit_class === "no_tools") {
-      const msg = t("models.no_tools_click_warning");
-      setNoToolsWarning(msg);
-      toast.warning(msg);
-      return;
-    }
-    setNoToolsWarning(null);
-    if (model.fit_class === "too_big") {
+    if (isTooBigModel(model)) {
       setPendingWarningModel(model);
       return;
+    }
+    if (isTextBasedModel(model)) {
+      toast.info(t("models.text_based_selected_toast"));
     }
     onSelectModel(model.name, model.suggested_context);
   };
 
   const confirmTooBigSelection = () => {
     if (pendingWarningModel) {
+      if (isTextBasedModel(pendingWarningModel)) {
+        toast.info(t("models.text_based_selected_toast"));
+      }
       onSelectModel(pendingWarningModel.name, pendingWarningModel.suggested_context);
     }
     setPendingWarningModel(null);
   };
 
   const groups = useMemo(() => {
-    const perfect = models.filter(
-      (m) => m.supports_tools !== false && m.fit_class === "perfect"
+    const nativeModels = models.filter(
+      (m) => !isTooBigModel(m) && !isTextBasedModel(m)
     );
-    const slower = models.filter(
-      (m) =>
-        m.supports_tools !== false &&
-        (m.fit_class === "tight" || m.fit_class === "cpu_offload")
+    const textBasedModels = models.filter(
+      (m) => !isTooBigModel(m) && isTextBasedModel(m)
     );
-    const tooBig = models.filter(
-      (m) => m.supports_tools !== false && m.fit_class === "too_big"
-    );
-    const noTools = models.filter(
-      (m) => m.supports_tools === false || m.fit_class === "no_tools"
-    );
-    return { perfect, slower, tooBig, noTools };
+    const tooBigModels = models.filter((m) => isTooBigModel(m));
+    return { nativeModels, textBasedModels, tooBigModels };
   }, [models]);
 
   const activeModelObj = useMemo(
@@ -276,39 +271,41 @@ export function ModelPickerPanel({
   };
 
   const renderModelCard = (model: OllamaModel) => {
-    const isNoTools = model.supports_tools === false || model.fit_class === "no_tools";
-    const selected = !isNoTools && selectedModel === model.name;
-    const isTooBig = model.fit_class === "too_big";
-    const isSlower = model.fit_class === "tight" || model.fit_class === "cpu_offload";
+    const isTextBased = isTextBasedModel(model);
+    const selected = selectedModel === model.name;
+    const isTooBig = isTooBigModel(model);
+    const effectiveVramFit = model.vram_fit_class ?? model.fit_class;
+    const isSlower = effectiveVramFit === "tight" || effectiveVramFit === "cpu_offload";
 
     return (
       <div
         key={model.name}
         className={`rounded-xl border p-3.5 transition ${
-          isNoTools
-            ? "border-[#F87171]/30 bg-[#F87171]/[0.04] opacity-75"
-            : selected
-              ? "border-[#FF7A45] bg-[#FF7A45]/10 shadow-[0_0_20px_-6px_rgba(255,122,69,0.5)]"
-              : isTooBig
-                ? "border-[#F87171]/25 bg-white/[0.025] hover:border-[#F87171]/60 hover:bg-white/[0.05]"
+          selected
+            ? "border-[#FF7A45] bg-[#FF7A45]/10 shadow-[0_0_20px_-6px_rgba(255,122,69,0.5)]"
+            : isTooBig
+              ? "border-[#F87171]/30 bg-white/[0.025] hover:border-[#F87171]/60 hover:bg-white/[0.05]"
+              : isTextBased
+                ? "border-[#FBBF24]/25 bg-white/[0.03] hover:border-[#FBBF24]/60 hover:bg-white/[0.06]"
                 : "border-white/10 bg-white/[0.03] hover:border-[#FF7A45]/50 hover:bg-white/[0.06]"
         }`}
       >
         <button
           type="button"
           onClick={() => handleCardSelect(model)}
-          aria-disabled={isNoTools}
-          className={`flex w-full items-start justify-between gap-3 text-start ${
-            isNoTools ? "cursor-not-allowed" : "cursor-pointer"
-          }`}
+          className="flex w-full cursor-pointer items-start justify-between gap-3 text-start"
         >
           <div className="flex items-start gap-3">
-            {isNoTools ? (
-              <Ban className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
+            {isTextBased ? (
+              <Zap
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  selected ? "text-[#FF7A45]" : "text-[#FBBF24]"
+                }`}
+              />
             ) : (
               <Cpu
                 className={`mt-0.5 h-4 w-4 shrink-0 ${
-                  selected ? "text-[#FF7A45]" : isTooBig ? "text-[#F87171]" : "text-[#9CA3AF]"
+                  selected ? "text-[#FF7A45]" : isTooBig ? "text-[#F87171]" : "text-[#4ADE80]"
                 }`}
               />
             )}
@@ -317,13 +314,17 @@ export function ModelPickerPanel({
                 <span className="font-mono text-[13px] font-semibold text-white">
                   {model.name}
                 </span>
-                {isNoTools && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#F87171]/40 bg-[#F87171]/15 px-2 py-0.5 text-[11px] font-medium text-[#FCA5A5]">
-                    <AlertTriangle className="h-3 w-3" />
-                    {t("models.no_tools_badge")}
+                {!isTextBased && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#4ADE80]/35 bg-[#4ADE80]/15 px-2 py-0.5 text-[11px] font-medium text-[#86EFAC]">
+                    {t("models.native_badge")}
                   </span>
                 )}
-                {!isNoTools && model.recommended && (
+                {isTextBased && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-2 py-0.5 text-[11px] font-medium text-[#FCD34D]">
+                    {t("models.text_based_badge")}
+                  </span>
+                )}
+                {model.recommended && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#FF7A45]/20 px-2 py-0.5 text-[11px] font-medium text-[#FF9E6E]">
                     <Flame className="h-3 w-3" />
                     {t("models.recommended")}
@@ -338,64 +339,66 @@ export function ModelPickerPanel({
 
               <p
                 className={`text-[12px] ${
-                  isNoTools || isTooBig
+                  isTooBig
                     ? "text-[#FCA5A5]"
-                    : isSlower
+                    : isSlower || isTextBased
                       ? "text-[#FCD34D]"
                       : "text-[#86EFAC]"
                 }`}
               >
-                {!isNoTools && (
-                  <>
-                    {t("models.estimated_vram")}{" "}
-                    <span className="font-mono">~{model.estimated_vram_gb} GB</span> ·{" "}
-                  </>
+                {t("models.estimated_vram")}{" "}
+                <span className="font-mono">~{model.estimated_vram_gb} GB</span> ·{" "}
+                {getLocalizedFitReason(
+                  isTooBig
+                    ? "too_big"
+                    : effectiveVramFit === "no_tools"
+                      ? "no_tools"
+                      : effectiveVramFit
                 )}
-                {getLocalizedFitReason(model.fit_class)}
               </p>
 
-              {!isNoTools && (
-                <p className="text-[12px] text-[#D1D5DB]">
-                  {t("models.suggested_context")}{" "}
-                  <span className="font-mono text-[#FF9E6E]">
-                    {model.suggested_context.toLocaleString()} {t("models.tokens")}
-                  </span>
+              {isTextBased && (
+                <p className="rounded-lg border border-[#FBBF24]/25 bg-[#FBBF24]/8 px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[#FDE68A]">
+                  {t("models.text_based_desc")}
                 </p>
               )}
+
+              <p className="text-[12px] text-[#D1D5DB]">
+                {t("models.suggested_context")}{" "}
+                <span className="font-mono text-[#FF9E6E]">
+                  {model.suggested_context.toLocaleString()} {t("models.tokens")}
+                </span>
+              </p>
             </div>
           </div>
 
-          {/* Radio button — visibly disabled for no_tools */}
           <input
             type="radio"
             name="forge-model-select"
             checked={selected}
-            disabled={isNoTools}
             readOnly
             tabIndex={-1}
             aria-label={model.name}
-            className="mt-1 h-4 w-4 shrink-0 accent-[#FF7A45] disabled:cursor-not-allowed disabled:opacity-40"
+            className="mt-1 h-4 w-4 shrink-0 accent-[#FF7A45]"
           />
         </button>
 
-        {!isNoTools && (
-          <div className="mt-2 flex justify-end">
-            <button
-              type="button"
-              onClick={() => {
-                if (!selected) {
-                  handleCardSelect(model);
-                }
-                setShowManualCtx(true);
-                window.setTimeout(() => ctxInputRef.current?.focus(), 60);
-              }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[#9CA3AF] transition hover:bg-white/10 hover:text-white"
-            >
-              <SlidersHorizontal className="h-3 w-3" />
-              <span>{t("models.edit_manual")}</span>
-            </button>
-          </div>
-        )}
+        <div className="mt-2 flex justify-end">
+          <button
+            type="button"
+            onClick={() => {
+              if (!selected) {
+                handleCardSelect(model);
+              }
+              setShowManualCtx(true);
+              window.setTimeout(() => ctxInputRef.current?.focus(), 60);
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[#9CA3AF] transition hover:bg-white/10 hover:text-white"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            <span>{t("models.edit_manual")}</span>
+          </button>
+        </div>
       </div>
     );
   };
@@ -436,16 +439,6 @@ export function ModelPickerPanel({
         </div>
       )}
 
-      {noToolsWarning && (
-        <div
-          role="alert"
-          className="flex items-center gap-2.5 rounded-xl border border-[#F87171]/40 bg-[#F87171]/12 p-3.5 text-[13px] text-[#FCA5A5]"
-        >
-          <AlertTriangle className="h-4 w-4 shrink-0 text-[#F87171]" />
-          <span>{noToolsWarning}</span>
-        </div>
-      )}
-
       <div className="flex items-center justify-between">
         <span className="text-[12.5px] font-medium text-[#9CA3AF]">
           {t("models.installed_count", { count: models.length })}
@@ -481,45 +474,35 @@ export function ModelPickerPanel({
         </div>
       ) : (
         <section aria-label={t("models.installed_count", { count: models.length })} className="space-y-2.5">
-          {groups.perfect.length > 0 && (
+          {groups.nativeModels.length > 0 && (
             <details className="forge-group glass-surface !rounded-2xl p-3" open>
               <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#86EFAC]">
-                <span>{t("models.group_perfect", { count: groups.perfect.length })}</span>
+                <span>{t("models.group_native", { count: groups.nativeModels.length })}</span>
                 <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
               </summary>
               <motion.div {...fadeUp} className="mt-3 space-y-2.5">
-                {groups.perfect.map(renderModelCard)}
+                {groups.nativeModels.map(renderModelCard)}
               </motion.div>
             </details>
           )}
 
-          {groups.slower.length > 0 && (
-            <details className="forge-group glass-surface !rounded-2xl p-3">
+          {groups.textBasedModels.length > 0 && (
+            <details className="forge-group glass-surface !rounded-2xl border-[#FBBF24]/25 p-3" open>
               <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#FCD34D]">
-                <span>{t("models.group_slower", { count: groups.slower.length })}</span>
+                <span>{t("models.group_text_based", { count: groups.textBasedModels.length })}</span>
                 <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
               </summary>
-              <div className="mt-3 space-y-2.5">{groups.slower.map(renderModelCard)}</div>
+              <div className="mt-3 space-y-2.5">{groups.textBasedModels.map(renderModelCard)}</div>
             </details>
           )}
 
-          {groups.tooBig.length > 0 && (
-            <details className="forge-group glass-surface !rounded-2xl border-[#F87171]/25 p-3">
+          {groups.tooBigModels.length > 0 && (
+            <details className="forge-group glass-surface !rounded-2xl border-[#F87171]/35 p-3">
               <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#FCA5A5]">
-                <span>{t("models.group_too_big", { count: groups.tooBig.length })}</span>
+                <span>{t("models.group_too_big", { count: groups.tooBigModels.length })}</span>
                 <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
               </summary>
-              <div className="mt-3 space-y-2.5">{groups.tooBig.map(renderModelCard)}</div>
-            </details>
-          )}
-
-          {groups.noTools.length > 0 && (
-            <details className="forge-group glass-surface !rounded-2xl border-[#F87171]/35 p-3" open>
-              <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#FCA5A5]">
-                <span>{t("models.group_no_tools", { count: groups.noTools.length })}</span>
-                <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
-              </summary>
-              <div className="mt-3 space-y-2.5">{groups.noTools.map(renderModelCard)}</div>
+              <div className="mt-3 space-y-2.5">{groups.tooBigModels.map(renderModelCard)}</div>
             </details>
           )}
         </section>
@@ -531,7 +514,7 @@ export function ModelPickerPanel({
           <label htmlFor="context-length" className="text-[12.5px] font-medium text-[#D1D5DB]">
             {t("models.context_length")}
           </label>
-          {activeModelObj && activeModelObj.supports_tools !== false && (
+          {activeModelObj && (
             <button
               type="button"
               onClick={() => onContextChange(activeModelObj.suggested_context)}

@@ -2,8 +2,15 @@ export type WsIncomingEvent =
   | { type: "pong"; echo?: unknown }
   | { type: "echo"; payload?: unknown }
   | { type: "token"; chat_id: number; delta: string }
-  | { type: "tool_call"; call_id: string; name: string; args: Record<string, unknown> }
+  | {
+      type: "tool_call";
+      call_id: string;
+      name: string;
+      args: Record<string, unknown>;
+      tool_mode?: "native" | "text_based";
+    }
   | { type: "tool_result"; call_id: string; result: string | null; error: string | null }
+  | { type: "tool_parse_warning"; chat_id: number; message: string }
   | {
       type: "approval_request";
       chat_id: number;
@@ -22,8 +29,15 @@ export type WsIncomingEvent =
   | { type: "git_warning"; chat_id: number; message: string }
   | { type: "mascot_state"; state: string }
   | { type: "error"; message: string }
-  | { type: "done"; chat_id: number; snapshot_sha?: string | null }
-  | { type: "chat_meta"; chat_id: number; title: string; model: string | null; has_git?: boolean }
+  | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" }
+  | {
+      type: "chat_meta";
+      chat_id: number;
+      title: string;
+      model: string | null;
+      has_git?: boolean;
+      tool_mode?: "native" | "text_based";
+    }
   | { type: "project_switched"; project_id: number };
 
 export class ForgeWebSocket {

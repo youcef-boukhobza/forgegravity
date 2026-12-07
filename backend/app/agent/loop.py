@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.git_snapshots import create_git_snapshot, has_git_repo
-from app.agent.prompts import AGENT_TOOL_SCHEMAS, SYSTEM_PROMPT
+from app.agent.prompts import SYSTEM_PROMPT
 from app.agent.tools import (
     ToolExecutionError,
     edit_file,
     execute_read_only_tool,
+    get_tools_for_model,
     preview_edit_file_details,
     run_command,
 )
@@ -56,39 +57,40 @@ _CODING_KEYWORDS = (
 )
 
 
-def smart_route(
+def smart_route_with_mode(
     user_text: str,
     models: list[OllamaModelInfo | RecommendedModel | dict[str, Any]],
-) -> tuple[str | None, str]:
-    """Select the optimal tool-capable model based on prompt intent (coding vs general)."""
+) -> tuple[str | None, str, str]:
+    """Select the optimal model (preferring native tools, allowing text_based fallback) and tool mode."""
     eligible: list[dict[str, Any]] = []
     for m in models:
         if isinstance(m, dict):
             name = str(m.get("name") or "")
-            supports_tools = bool(m.get("supports_tools", True))
-            fit_class = str(m.get("fit_class") or "perfect")
+            supports_tools = bool(m.get("supports_native_tools", m.get("supports_tools", True)))
+            fit_class = str(m.get("vram_fit_class") or m.get("fit_class") or "perfect")
             size_bytes = int(m.get("size_bytes") or 0)
             param_size = m.get("parameter_size")
         else:
             name = m.name
-            supports_tools = bool(getattr(m, "supports_tools", True))
-            fit_class = str(getattr(m, "fit_class", "perfect"))
+            supports_tools = bool(getattr(m, "supports_native_tools", getattr(m, "supports_tools", True)))
+            fit_class = str(getattr(m, "vram_fit_class", getattr(m, "fit_class", "perfect")))
             size_bytes = int(m.size_bytes or 0)
             param_size = m.parameter_size
 
-        if not name or not supports_tools or fit_class == "no_tools":
+        if not name:
             continue
         eligible.append(
             {
                 "name": name,
-                "fit_class": fit_class,
+                "supports_tools": supports_tools,
+                "fit_class": "perfect" if fit_class == "no_tools" else fit_class,
                 "size_bytes": size_bytes,
                 "params": parse_params(param_size, name),
             }
         )
 
     if not eligible:
-        return None, "none"
+        return None, "none", "native"
 
     lower = user_text.lower()
     is_coding = any(kw in lower for kw in _CODING_KEYWORDS)
@@ -96,11 +98,14 @@ def smart_route(
     fit_rank = {"perfect": 0, "tight": 1, "cpu_offload": 2, "too_big": 3}
 
     if is_coding:
-        def coding_key(item: dict[str, Any]) -> tuple[int, int, float, int]:
+        def coding_key(item: dict[str, Any]) -> tuple[int, int, int, float, int]:
             lname = item["name"].lower()
-            is_coder = any(tok in lname for tok in ("coder", "codellama", "qwen3", "qwen2.5"))
+            is_coder = any(
+                tok in lname for tok in ("coder", "codellama", "qwen3", "qwen2.5", "deepseek", "starcoder")
+            )
             usable_penalty = 0 if item["fit_class"] in ("perfect", "tight") else 1
             return (
+                0 if item["supports_tools"] else 1,
                 usable_penalty,
                 0 if is_coder else 1,
                 -item["params"],
@@ -108,57 +113,146 @@ def smart_route(
             )
 
         eligible.sort(key=coding_key)
-        return eligible[0]["name"], "coding"
+        chosen = eligible[0]
+        return chosen["name"], "coding", ("native" if chosen["supports_tools"] else "text_based")
 
-    def general_key(item: dict[str, Any]) -> tuple[int, float, int]:
+    def general_key(item: dict[str, Any]) -> tuple[int, int, float, int]:
         return (
+            0 if item["supports_tools"] else 1,
             fit_rank.get(item["fit_class"], 2),
             item["params"],
             item["size_bytes"],
         )
 
     eligible.sort(key=general_key)
-    return eligible[0]["name"], "general"
+    chosen = eligible[0]
+    return chosen["name"], "general", ("native" if chosen["supports_tools"] else "text_based")
+
+
+def smart_route(
+    user_text: str,
+    models: list[OllamaModelInfo | RecommendedModel | dict[str, Any]],
+) -> tuple[str | None, str]:
+    """Select the optimal model based on prompt intent (coding vs general)."""
+    model, reason, _mode = smart_route_with_mode(user_text, models)
+    return model, reason
 
 
 _KNOWN_TOOL_NAMES = {"list_dir", "read_file", "search_files", "edit_file", "run_command"}
 
 
-def _parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
-    """Parse tool calls when a model emits raw JSON or <tool_call> tags in text content."""
+def _normalize_tool_dict(obj: Any) -> dict[str, Any] | None:
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("name")
+    args = obj.get("arguments", obj.get("args", {}))
+    if isinstance(name, str) and name.strip() in _KNOWN_TOOL_NAMES:
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {}
+        return {"name": name.strip(), "arguments": args if isinstance(args, dict) else {}}
+    return None
+
+
+def parse_fallback_tool_calls_with_status(text: str) -> tuple[list[dict[str, Any]], bool]:
+    """Parse text-based tool calls in priority order and report malformed attempts.
+
+    Order:
+    1. `<tool_call>{...}</tool_call>`
+    2. Fenced ```json {"name": ..., "arguments": ...} ```
+    3. Classic ReAct `Action: tool_name` + `Action Input: {...}`
+    4. Raw JSON block containing `"name"` and `"arguments"`
+
+    Returns `(parsed_calls, attempted_but_invalid)`.
+    """
     stripped = text.strip()
     if not stripped:
-        return []
-
-    candidates: list[str] = []
-    # Extract <tool_call>...</tool_call> blocks if present
-    tag_matches = re.findall(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", stripped, re.DOTALL)
-    if tag_matches:
-        candidates.extend(tag_matches)
-    else:
-        # Strip optional markdown code fences
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", stripped, flags=re.IGNORECASE | re.DOTALL).strip()
-        if cleaned.startswith("{") and cleaned.endswith("}"):
-            candidates.append(cleaned)
+        return [], False
 
     parsed: list[dict[str, Any]] = []
-    for raw in candidates:
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        name = obj.get("name")
-        args = obj.get("arguments", {})
-        if isinstance(name, str) and name in _KNOWN_TOOL_NAMES:
-            if isinstance(args, str):
+    attempted_tool = False
+
+    # 1. <tool_call>...</tool_call> blocks
+    xml_matches = re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", stripped, re.DOTALL | re.IGNORECASE)
+    if xml_matches or "<tool_call>" in stripped.lower():
+        attempted_tool = True
+        for raw in xml_matches:
+            try:
+                obj = json.loads(raw.strip())
+            except json.JSONDecodeError:
+                continue
+            item = _normalize_tool_dict(obj)
+            if item:
+                parsed.append(item)
+        return (parsed, len(parsed) == 0)
+
+    # 2. Markdown ```json ... ``` (or plain ``` ... ```) blocks
+    fence_matches = re.findall(r"```(?:json)?\s*([\s\S]*?)\s*```", stripped, re.IGNORECASE)
+    if fence_matches:
+        for block in fence_matches:
+            block_s = block.strip()
+            if '"name"' in block_s or '"arguments"' in block_s or block_s.startswith("{"):
+                attempted_tool = True
+            try:
+                obj = json.loads(block_s)
+            except json.JSONDecodeError:
+                continue
+            item = _normalize_tool_dict(obj)
+            if item:
+                parsed.append(item)
+        if parsed:
+            return parsed, False
+        if attempted_tool:
+            return [], True
+
+    # 3. Classic ReAct: Action: <tool>\nAction Input: {...}
+    action_match = re.search(
+        r"Action\s*:\s*([A-Za-z0-9_-]+)\s*(?:\r?\n)+\s*(?:Action\s+)?Input\s*:\s*(.+)",
+        stripped,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if action_match:
+        attempted_tool = True
+        tool_name = action_match.group(1).strip()
+        rest = action_match.group(2).strip()
+        if tool_name in _KNOWN_TOOL_NAMES:
+            decoder = json.JSONDecoder()
+            args_dict: dict[str, Any] | None = None
+            if rest.startswith("{"):
                 try:
-                    args = json.loads(args)
+                    decoded, _ = decoder.raw_decode(rest)
+                    if isinstance(decoded, dict):
+                        args_dict = decoded
                 except json.JSONDecodeError:
-                    args = {}
-            parsed.append({"name": name, "arguments": args if isinstance(args, dict) else {}})
-    return parsed
+                    args_dict = None
+            if args_dict is not None:
+                return [{"name": tool_name, "arguments": args_dict}], False
+        return [], True
+
+    # 4. Raw JSON object with "name" and "arguments" anywhere in text
+    if '"name"' in stripped and '"arguments"' in stripped:
+        attempted_tool = True
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"\{", stripped):
+            try:
+                obj, _ = decoder.raw_decode(stripped[match.start():])
+            except json.JSONDecodeError:
+                continue
+            item = _normalize_tool_dict(obj)
+            if item:
+                parsed.append(item)
+                return parsed, False
+        return [], True
+
+    return [], attempted_tool
+
+
+def _parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
+    """Parse tool calls when a model emits raw JSON, fenced JSON, ReAct Action, or <tool_call> tags."""
+    calls, _invalid = parse_fallback_tool_calls_with_status(text)
+    return calls
 
 
 def _extract_chunk_fields(chunk: Any) -> tuple[str, list[dict[str, Any]]]:
@@ -210,13 +304,35 @@ async def run_react_loop(
     approval_mode: str = "ask",
     request_approval: ApprovalFn | None = None,
     turn_number: int = 1,
+    supports_native_tools: bool = True,
+    pinned_files: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Run up to 20 ReAct iterations, streaming tokens, approvals, and tool calls over WebSocket.
 
+    Supports both native Ollama `tools` and text-based tool calling for non-native models.
     Returns the list of newly generated assistant/tool messages to persist.
     """
+    tool_mode, tool_spec = get_tools_for_model(model, supports_native_tools)
+    base_prompt = str(tool_spec) if tool_mode == "text_based" else SYSTEM_PROMPT
+    ollama_tools: list[dict[str, Any]] | None = (
+        tool_spec if (tool_mode == "native" and isinstance(tool_spec, list)) else None
+    )
+
+    pinned_section = ""
+    if pinned_files:
+        blocks = [
+            f"### Pinned file: {pf['path']}\n```\n{pf['content']}\n```"
+            for pf in pinned_files
+            if pf.get("path")
+        ]
+        if blocks:
+            pinned_section = "\n\nPinned project files:\n" + "\n\n".join(blocks)
+
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": f"{SYSTEM_PROMPT}\n\nProject root: {project_root.name}"},
+        {
+            "role": "system",
+            "content": f"{base_prompt}\n\nProject root: {project_root.name}{pinned_section}",
+        },
         *history,
         {"role": "user", "content": user_text},
     ]
@@ -247,6 +363,19 @@ async def run_react_loop(
             await emit({"type": "snapshot", "chat_id": chat_id, "sha": sha})
         return turn_snapshot_sha
 
+    def _append_tool_outcome(tool_name: str, call_id: str, content: str) -> None:
+        tool_msg = {
+            "role": "tool",
+            "content": content,
+            "tool_call_id": call_id,
+            "tool_mode": tool_mode,
+        }
+        if tool_mode == "text_based":
+            messages.append({"role": "user", "content": f"Tool `{tool_name}` result:\n{content}"})
+        else:
+            messages.append(tool_msg)
+        generated_messages.append(tool_msg)
+
     for _iteration in range(settings.max_agent_iterations):
         if cancel_event and cancel_event.is_set():
             break
@@ -261,7 +390,7 @@ async def run_react_loop(
         async for chunk in ollama_client.chat_stream(
             model=model,
             messages=messages,
-            tools=AGENT_TOOL_SCHEMAS,
+            tools=ollama_tools,
             context_length=context_length,
         ):
             if cancel_event and cancel_event.is_set():
@@ -274,11 +403,20 @@ async def run_react_loop(
                     pending_text_parts.append(delta)
                     preview = "".join(pending_text_parts).lstrip()
                     if preview:
-                        could_be_fallback = preview[0] in "{<`"
+                        could_be_fallback = (
+                            preview[0] in "{<`"
+                            or preview.lower().startswith("action")
+                            or "action"[: len(preview)].lower() == preview.lower()
+                        )
                         still_plausible = True
-                        if preview.startswith("<") and len(preview) >= 11 and not preview.startswith("<tool_call>"):
+                        if preview.startswith("<") and len(preview) >= 11 and not preview.lower().startswith("<tool_call>"):
                             still_plausible = False
-                        elif len(preview) > 200 and '"name"' not in preview and "<tool_call>" not in preview:
+                        elif (
+                            len(preview) > 260
+                            and '"name"' not in preview
+                            and "<tool_call>" not in preview.lower()
+                            and "action:" not in preview.lower()
+                        ):
                             still_plausible = False
 
                         if not could_be_fallback or not still_plausible:
@@ -290,21 +428,45 @@ async def run_react_loop(
             if chunk_calls:
                 collected_tool_calls.extend(chunk_calls)
 
-        assistant_content = "".join(assistant_text_parts)
+        raw_assistant_content = "".join(assistant_text_parts)
+        assistant_content = raw_assistant_content
 
         if not collected_tool_calls and assistant_content:
-            fallback_calls = _parse_fallback_tool_calls(assistant_content)
+            fallback_calls, invalid_parse = parse_fallback_tool_calls_with_status(assistant_content)
             if fallback_calls:
                 collected_tool_calls.extend(fallback_calls)
                 assistant_content = ""
                 pending_text_parts.clear()
+            elif invalid_parse:
+                if pending_text_parts:
+                    await emit({"type": "token", "chat_id": chat_id, "delta": "".join(pending_text_parts)})
+                    pending_text_parts.clear()
+                await emit(
+                    {
+                        "type": "tool_parse_warning",
+                        "chat_id": chat_id,
+                        "message": "Model emitted an invalid tool call format; returning raw text without execution.",
+                    }
+                )
+                assistant_msg = {
+                    "role": "assistant",
+                    "content": raw_assistant_content,
+                    "tool_mode": tool_mode,
+                }
+                messages.append(assistant_msg)
+                generated_messages.append(assistant_msg)
+                break
 
         if pending_text_parts:
             await emit({"type": "token", "chat_id": chat_id, "delta": "".join(pending_text_parts)})
             pending_text_parts.clear()
 
         if not collected_tool_calls:
-            assistant_msg = {"role": "assistant", "content": assistant_content}
+            assistant_msg = {
+                "role": "assistant",
+                "content": assistant_content,
+                "tool_mode": tool_mode,
+            }
             messages.append(assistant_msg)
             generated_messages.append(assistant_msg)
             break
@@ -312,6 +474,7 @@ async def run_react_loop(
         assistant_msg = {
             "role": "assistant",
             "content": assistant_content,
+            "tool_mode": tool_mode,
             "tool_calls": [
                 {
                     "type": "function",
@@ -320,7 +483,10 @@ async def run_react_loop(
                 for tc in collected_tool_calls
             ],
         }
-        messages.append(assistant_msg)
+        if tool_mode == "text_based":
+            messages.append({"role": "assistant", "content": raw_assistant_content})
+        else:
+            messages.append(assistant_msg)
         generated_messages.append(assistant_msg)
 
         for tc in collected_tool_calls:
@@ -338,6 +504,7 @@ async def run_react_loop(
                     "call_id": call_id,
                     "name": tool_name,
                     "args": tool_args,
+                    "tool_mode": tool_mode,
                 }
             )
 
@@ -373,13 +540,7 @@ async def run_react_loop(
                                     "error": reject_msg,
                                 }
                             )
-                            tool_msg = {
-                                "role": "tool",
-                                "content": f"Rejected: {reject_msg}",
-                                "tool_call_id": call_id,
-                            }
-                            messages.append(tool_msg)
-                            generated_messages.append(tool_msg)
+                            _append_tool_outcome(tool_name, call_id, f"Rejected: {reject_msg}")
                             continue
                         raw_edited = decision_payload.get("edited_content")
                         if isinstance(raw_edited, str):
@@ -424,13 +585,7 @@ async def run_react_loop(
                                     "error": reject_msg,
                                 }
                             )
-                            tool_msg = {
-                                "role": "tool",
-                                "content": f"Rejected: {reject_msg}",
-                                "tool_call_id": call_id,
-                            }
-                            messages.append(tool_msg)
-                            generated_messages.append(tool_msg)
+                            _append_tool_outcome(tool_name, call_id, f"Rejected: {reject_msg}")
                             continue
 
                     cmd_result = await asyncio.to_thread(run_command, project_root, cmd, cwd, 60.0)
@@ -454,11 +609,7 @@ async def run_react_loop(
                         "error": None,
                     }
                 )
-                tool_msg = {
-                    "role": "tool",
-                    "content": result_str,
-                    "tool_call_id": call_id,
-                }
+                _append_tool_outcome(tool_name, call_id, result_str)
             except (ToolExecutionError, KeyError, TypeError) as exc:
                 err_msg = str(exc)
                 await emit({"type": "mascot_state", "state": "confused"})
@@ -470,14 +621,7 @@ async def run_react_loop(
                         "error": err_msg,
                     }
                 )
-                tool_msg = {
-                    "role": "tool",
-                    "content": f"Error: {err_msg}",
-                    "tool_call_id": call_id,
-                }
-
-            messages.append(tool_msg)
-            generated_messages.append(tool_msg)
+                _append_tool_outcome(tool_name, call_id, f"Error: {err_msg}")
 
     if turn_snapshot_sha:
         for msg in reversed(generated_messages):
@@ -486,5 +630,12 @@ async def run_react_loop(
                 break
 
     await emit({"type": "mascot_state", "state": "happy" if had_tool_success else "idle"})
-    await emit({"type": "done", "chat_id": chat_id, "snapshot_sha": turn_snapshot_sha})
+    await emit(
+        {
+            "type": "done",
+            "chat_id": chat_id,
+            "snapshot_sha": turn_snapshot_sha,
+            "tool_mode": tool_mode,
+        }
+    )
     return generated_messages

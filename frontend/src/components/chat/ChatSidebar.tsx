@@ -32,7 +32,7 @@ function classifyChatDate(iso: string): DateGroupKey {
   return "older";
 }
 
-function hydrateMessages(rows: BackendMessage[]): ChatMessageItem[] {
+export function hydrateMessages(rows: BackendMessage[]): ChatMessageItem[] {
   const items: ChatMessageItem[] = [];
   for (const row of rows) {
     if (row.role === "user") {
@@ -40,6 +40,13 @@ function hydrateMessages(rows: BackendMessage[]): ChatMessageItem[] {
         id: `m_${row.id}`,
         role: "user",
         content: row.content,
+      });
+    } else if (row.role === "system") {
+      items.push({
+        id: `m_${row.id}`,
+        role: "assistant",
+        content: row.content,
+        isStreaming: false,
       });
     } else if (row.role === "assistant") {
       let parsedTools: ToolCallEntry[] = [];
@@ -122,6 +129,7 @@ export function ChatSidebar() {
     setActiveChatId,
     setActiveChatModel,
     setMessages,
+    setPinnedFiles,
     clearMessages,
   } = useAppStore();
 
@@ -183,6 +191,7 @@ export function ChatSidebar() {
       );
       setActiveChatId(created.id);
       setActiveChatModel(created.model);
+      setPinnedFiles([]);
       clearMessages();
       await refreshChats();
     } catch (err) {
@@ -192,10 +201,14 @@ export function ChatSidebar() {
 
   const handleSelectChat = async (chat: ChatSummary) => {
     try {
-      const rows = await api.getChatMessages(chat.id);
+      const [rows, files] = await Promise.all([
+        api.getChatMessages(chat.id),
+        api.listChatFiles(chat.id).catch(() => []),
+      ]);
       setActiveChatId(chat.id);
       setActiveChatModel(chat.model);
       setMessages(hydrateMessages(rows));
+      setPinnedFiles(files.filter((f) => f.pinned).map((f) => f.path));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errors.generic"));
     }

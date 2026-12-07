@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, FolderSearch, GitBranch, Plus, RefreshCw, Terminal } from "lucide-react";
+import { FolderSearch, GitBranch, Terminal, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
@@ -16,7 +16,7 @@ interface ChatViewProps {
   onOpenModelSettings: () => void;
 }
 
-export function ChatView({ onOpenModelSettings }: ChatViewProps) {
+export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatViewProps) {
   const { t } = useTranslation();
   const {
     messages,
@@ -28,16 +28,15 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
     availableModels,
     smartForgeEnabled,
     gitWarningVisible,
+    pinnedFiles,
     ollamaUrl,
     addUserMessage,
     startAssistantMessage,
     markFirstSessionMessageSent,
     setConfig,
     setProjectHasGit,
-    setActiveChatId,
     setActiveChatModel,
-    clearMessages,
-    setChats,
+    setActiveToolMode,
   } = useAppStore();
 
   const [initializingGit, setInitializingGit] = useState(false);
@@ -69,56 +68,12 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
 
   const activeEffectiveModel = (activeChatId && activeChatModel) || selectedModel;
   const activeModelMeta = availableModels.find((m) => m.name === activeEffectiveModel);
-  const isUsingUnsupportedOldModel =
-    Boolean(activeChatId) && Boolean(activeModelMeta && activeModelMeta.supports_tools === false);
-
-  const firstToolCapableModel = availableModels.find((m) => m.supports_tools !== false);
-
-  const handleStartNewChat = async () => {
-    const fallbackModel =
-      availableModels.find((m) => m.name === selectedModel && m.supports_tools !== false)?.name ??
-      firstToolCapableModel?.name ??
-      selectedModel;
-    try {
-      const created = await api.createChat(
-        activeProject?.id,
-        t("sidebar.untitled"),
-        fallbackModel || undefined
-      );
-      setActiveChatId(created.id);
-      setActiveChatModel(created.model);
-      clearMessages();
-      const list = await api.listChats(activeProject?.id);
-      setChats(list);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("errors.generic"));
-    }
-  };
-
-  const handleSwitchOldChatModel = async () => {
-    if (!firstToolCapableModel) {
-      onOpenModelSettings();
-      return;
-    }
-    if (!activeChatId) {
-      onOpenModelSettings();
-      return;
-    }
-    try {
-      await api.updateChat(activeChatId, { model: firstToolCapableModel.name });
-      await api.updateSettings({ selected_model: firstToolCapableModel.name });
-      setConfig({
-        selectedModel: firstToolCapableModel.name,
-        contextLength: firstToolCapableModel.suggested_context,
-      });
-      setActiveChatModel(firstToolCapableModel.name);
-      const list = await api.listChats(activeProject?.id);
-      setChats(list);
-      toast.success(t("chat.model_switched", { model: firstToolCapableModel.name }));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
-    }
-  };
+  const isTextBasedModel = Boolean(
+    activeModelMeta &&
+      (activeModelMeta.tool_mode === "text_based" ||
+        activeModelMeta.supports_native_tools === false ||
+        activeModelMeta.supports_tools === false)
+  );
 
   const handleSend = async (text: string) => {
     let targetModel = (activeChatId && activeChatModel) || selectedModel;
@@ -129,11 +84,16 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
         if (routed.model) {
           targetModel = routed.model;
           const matchedMeta = availableModels.find((m) => m.name === routed.model);
+          const routedTextBased =
+            routed.tool_mode === "text_based" ||
+            matchedMeta?.tool_mode === "text_based" ||
+            matchedMeta?.supports_native_tools === false;
           setConfig({
             selectedModel: routed.model,
             ...(matchedMeta ? { contextLength: matchedMeta.suggested_context } : {}),
           });
           setActiveChatModel(routed.model);
+          setActiveToolMode(routedTextBased ? "text_based" : "native");
           if (activeChatId) {
             void api.updateChat(activeChatId, { model: routed.model });
           }
@@ -142,12 +102,6 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
       } catch {
         toast.warning(t("errors.smart_route_failed"));
       }
-    }
-
-    const chosenMeta = availableModels.find((m) => m.name === targetModel);
-    if (chosenMeta && chosenMeta.supports_tools === false) {
-      toast.error(t("models.no_tools_click_warning"));
-      return;
     }
 
     markFirstSessionMessageSent();
@@ -160,7 +114,7 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
       model: targetModel,
       text,
       attachments: [],
-      mentioned_files: [],
+      mentioned_files: pinnedFiles,
     });
   };
 
@@ -192,32 +146,14 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
           </div>
         )}
 
-        {isUsingUnsupportedOldModel && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F87171]/40 bg-[#F87171]/10 px-4 py-3 text-[13px] text-[#FCA5A5]">
-            <div className="flex items-center gap-2.5">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-[#F87171]" />
-              <span>
-                {t("chat.old_model_no_tools_warning", { model: activeEffectiveModel })}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <GlassButton
-                variant="glass"
-                size="sm"
-                onClick={() => void handleStartNewChat()}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t("chat.start_new_chat")}</span>
-              </GlassButton>
-              <GlassButton
-                variant="primary"
-                size="sm"
-                onClick={() => void handleSwitchOldChatModel()}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>{t("chat.change_model")}</span>
-              </GlassButton>
-            </div>
+        {isTextBasedModel && (
+          <div
+            role="status"
+            data-testid="text-based-banner"
+            className="mb-4 flex items-center gap-2.5 rounded-2xl border border-[#FBBF24]/35 bg-[#FBBF24]/10 px-4 py-2.5 text-[12.5px] text-[#FDE68A]"
+          >
+            <Zap className="h-4 w-4 shrink-0 text-[#FBBF24]" />
+            <span>{t("chat.text_based_banner")}</span>
           </div>
         )}
 

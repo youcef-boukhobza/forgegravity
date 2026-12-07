@@ -29,6 +29,7 @@ class Chat(SQLModel, table=True):
     project_id: int = Field(foreign_key="projects.id", index=True)
     title: str = "New Chat"
     model: Optional[str] = None
+    compressed_backup: Optional[str] = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -43,6 +44,7 @@ class Message(SQLModel, table=True):
     tool_calls_json: Optional[str] = None
     tool_call_id: Optional[str] = None
     snapshot_sha: Optional[str] = None
+    tool_mode: Optional[str] = "native"  # native | text_based
     created_at: datetime = Field(default_factory=utc_now)
 
 

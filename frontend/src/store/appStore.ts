@@ -1,6 +1,33 @@
 import { create } from "zustand";
-import type { ChatSummary, HardwareProfile, OllamaModel } from "@/api/client";
+import type { ChatSummary, HardwareProfile, OllamaModel, ProjectInfo } from "@/api/client";
 import type { SupportedLanguage } from "@/i18n";
+
+export type ThemeMode = "dark" | "light" | "system";
+export type FontSizeOption = "small" | "medium" | "large";
+
+export function applyThemeToDom(theme: ThemeMode): void {
+  const prefersLight =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: light)").matches;
+  const effective = theme === "system" ? (prefersLight ? "light" : "dark") : theme;
+  document.documentElement.setAttribute("data-theme", effective);
+}
+
+export function applyFontSizeToDom(fontSize: FontSizeOption | string): void {
+  const px =
+    fontSize === "small" || fontSize === "13"
+      ? "13px"
+      : fontSize === "large" || fontSize === "16"
+        ? "16px"
+        : "14px";
+  document.documentElement.style.setProperty("--forge-font-size", px);
+}
+
+export function normalizeFontSize(raw?: string): FontSizeOption {
+  if (raw === "small" || raw === "13") return "small";
+  if (raw === "large" || raw === "16") return "large";
+  return "medium";
+}
 
 export type MascotMood =
   | "idle"
@@ -60,6 +87,19 @@ interface AppStoreState {
   contextLength: number;
   hardwareProfile: HardwareProfile | null;
   activeProject: { id: number; name: string; path: string; hasGit?: boolean } | null;
+  currentProjectId: number | null;
+  projects: ProjectInfo[];
+  projectFiles: string[];
+  pinnedFiles: string[];
+  pendingGitInitProject: ProjectInfo | null;
+  openProjectModalOpen: boolean;
+  commandPaletteOpen: boolean;
+  shortcutsOpen: boolean;
+  modelDropdownOpen: boolean;
+  activeToolMode: "native" | "text_based";
+  theme: ThemeMode;
+  fontSize: FontSizeOption;
+  mascotSounds: boolean;
   activeChatId: number | null;
   activeChatModel: string | null;
   chats: ChatSummary[];
@@ -91,9 +131,26 @@ interface AppStoreState {
     language?: SupportedLanguage;
     smartForgeEnabled?: boolean;
     approvalMode?: ApprovalMode;
+    theme?: ThemeMode;
+    fontSize?: FontSizeOption;
+    mascotSounds?: boolean;
   }) => void;
   setHardwareProfile: (hardware: HardwareProfile | null) => void;
   setActiveProject: (project: { id: number; name: string; path: string; hasGit?: boolean } | null) => void;
+  setProjects: (projects: ProjectInfo[]) => void;
+  setProjectFiles: (files: string[]) => void;
+  setPinnedFiles: (files: string[]) => void;
+  addPinnedFile: (path: string) => void;
+  removePinnedFile: (path: string) => void;
+  setPendingGitInitProject: (project: ProjectInfo | null) => void;
+  setOpenProjectModalOpen: (open: boolean) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  setModelDropdownOpen: (open: boolean) => void;
+  setActiveToolMode: (mode: "native" | "text_based") => void;
+  setTheme: (theme: ThemeMode) => void;
+  setFontSize: (size: FontSizeOption) => void;
+  setMascotSounds: (sounds: boolean) => void;
   setProjectHasGit: (hasGit: boolean) => void;
   setGitWarningVisible: (visible: boolean) => void;
   setActiveChatId: (chatId: number | null) => void;
@@ -165,6 +222,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     contextLength: 32768,
     hardwareProfile: null,
     activeProject: null,
+    currentProjectId: null,
+    projects: [],
+    projectFiles: [],
+    pinnedFiles: [],
+    pendingGitInitProject: null,
+    openProjectModalOpen: false,
+    commandPaletteOpen: false,
+    shortcutsOpen: false,
+    modelDropdownOpen: false,
+    activeToolMode: "native",
+    theme: "dark",
+    fontSize: "medium",
+    mascotSounds: false,
     activeChatId: null,
     activeChatModel: null,
     chats: [],
@@ -192,8 +262,33 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setActiveProject: (activeProject) =>
       set({
         activeProject,
+        currentProjectId: activeProject?.id ?? null,
         gitWarningVisible: activeProject ? activeProject.hasGit === false : false,
       }),
+    setProjects: (projects) => set({ projects }),
+    setProjectFiles: (projectFiles) => set({ projectFiles }),
+    setPinnedFiles: (pinnedFiles) => set({ pinnedFiles }),
+    addPinnedFile: (path) =>
+      set((s) => ({
+        pinnedFiles: s.pinnedFiles.includes(path) ? s.pinnedFiles : [...s.pinnedFiles, path],
+      })),
+    removePinnedFile: (path) =>
+      set((s) => ({ pinnedFiles: s.pinnedFiles.filter((p) => p !== path) })),
+    setPendingGitInitProject: (pendingGitInitProject) => set({ pendingGitInitProject }),
+    setOpenProjectModalOpen: (openProjectModalOpen) => set({ openProjectModalOpen }),
+    setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+    setModelDropdownOpen: (modelDropdownOpen) => set({ modelDropdownOpen }),
+    setActiveToolMode: (activeToolMode) => set({ activeToolMode }),
+    setTheme: (theme) => {
+      applyThemeToDom(theme);
+      set({ theme });
+    },
+    setFontSize: (fontSize) => {
+      applyFontSizeToDom(fontSize);
+      set({ fontSize });
+    },
+    setMascotSounds: (mascotSounds) => set({ mascotSounds }),
     setProjectHasGit: (hasGit) =>
       set((s) => ({
         gitWarningVisible: !hasGit,

@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from app.agent.prompts import AGENT_TOOL_SCHEMAS, FALLBACK_TOOL_SYSTEM_PROMPT
 from app.config import settings
 from app.security import SecurityError, is_binary_bytes, resolve_project_path, validate_command
 
@@ -238,6 +239,43 @@ def run_command(
         "stdout": (proc.stdout or "")[:16000],
         "stderr": (proc.stderr or "")[:16000],
     }
+
+
+def get_tools_for_model(
+    model_name: str,
+    supports_native_tools: bool,
+) -> tuple[str, list[dict[str, Any]] | str]:
+    """Select either native JSON tool schemas or the text-based ReAct prompt."""
+    _ = model_name
+    if supports_native_tools:
+        return ("native", AGENT_TOOL_SCHEMAS)
+    return ("text_based", FALLBACK_TOOL_SYSTEM_PROMPT)
+
+
+def list_project_files(
+    project_root: Path,
+    query: str = "",
+    limit: int = 200,
+) -> list[str]:
+    """List relative non-ignored text/source file paths inside `project_root`."""
+    root = Path(project_root).resolve()
+    if not root.exists() or not root.is_dir():
+        return []
+    q = (query or "").strip().lower()
+    matches: list[str] = []
+    for file_path in sorted(root.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel_parts = file_path.relative_to(root).parts
+        if any(part in _IGNORED_DIRS for part in rel_parts):
+            continue
+        rel = file_path.relative_to(root).as_posix()
+        if q and q not in rel.lower():
+            continue
+        matches.append(rel)
+        if len(matches) >= limit:
+            break
+    return matches
 
 
 def execute_read_only_tool(project_root: Path, name: str, args: dict[str, Any]) -> Any:

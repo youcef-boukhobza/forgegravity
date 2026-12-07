@@ -9,6 +9,7 @@ import { Forge } from "@/components/mascot/Forge";
 import { SpeechBubble } from "@/components/mascot/SpeechBubble";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp, scaleIn, spring } from "@/lib/motion";
+import { playMascotChime } from "@/lib/sound";
 import { type MascotMood, useAppStore } from "@/store/appStore";
 
 interface MascotControllerProps {
@@ -88,6 +89,9 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
             schedulePeek(2600);
           } else {
             setMascotMood("happy");
+            if (useAppStore.getState().mascotSounds) {
+              playMascotChime();
+            }
             schedulePeek(2200);
           }
           break;

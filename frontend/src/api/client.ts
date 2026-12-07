@@ -28,6 +28,10 @@ export interface OllamaModel {
   fit_reason: string;
   recommended: boolean;
   supports_tools: boolean;
+  supports_native_tools?: boolean;
+  tool_mode?: "native" | "text_based";
+  recommended_tool_mode?: "native" | "text_based";
+  vram_fit_class?: FitClass;
 }
 
 export interface PullSuggestion {
@@ -59,11 +63,13 @@ export interface OllamaStatus {
 
 export interface ProjectInfo {
   id: number;
+  project_id?: number;
   name: string;
   path: string;
   last_opened: string;
   default_model: string | null;
   has_git?: boolean;
+  needs_git_init?: boolean;
 }
 
 export interface OnboardingState {
@@ -74,6 +80,8 @@ export interface OnboardingState {
   language: "ar" | "en" | "fr";
   smart_forge_enabled: boolean;
   approval_mode?: "ask" | "auto" | "yolo";
+  theme?: "dark" | "light" | "system";
+  font_size?: "small" | "medium" | "large" | string;
   mascot: {
     first_visit_done: boolean;
     enabled: boolean;
@@ -130,10 +138,13 @@ export const api = {
     return apiFetch<ModelsDiscoveryResponse>(qs ? `/api/models?${qs}` : "/api/models");
   },
   smartRoute: (text: string, url?: string) =>
-    apiFetch<{ model: string | null; reason: string }>("/api/smart-route", {
-      method: "POST",
-      body: JSON.stringify({ text, url }),
-    }),
+    apiFetch<{ model: string | null; reason: string; tool_mode?: "native" | "text_based" }>(
+      "/api/smart-route",
+      {
+        method: "POST",
+        body: JSON.stringify({ text, url }),
+      }
+    ),
   completeOnboarding: (payload: {
     ollama_url: string;
     selected_model: string;
@@ -151,10 +162,16 @@ export const api = {
     }),
   getProjects: () => apiFetch<ProjectInfo[]>("/api/projects"),
   openProject: (path: string) =>
-    apiFetch<ProjectInfo>("/api/projects", {
+    apiFetch<ProjectInfo>("/api/projects/open", {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
+  getProjectFiles: (projectId: number, q = "") => {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    return apiFetch<{ project_id: number; files: string[] }>(
+      `/api/projects/${projectId}/files${qs}`
+    );
+  },
   listChats: (project_id?: number) =>
     apiFetch<ChatSummary[]>(
       project_id !== undefined ? `/api/chats?project_id=${project_id}` : "/api/chats"
@@ -188,7 +205,19 @@ export const api = {
     apiFetch<{ project_id: number; has_git: boolean }>(`/api/projects/${projectId}/git-status`),
   initProjectGit: (projectId: number) =>
     apiFetch<{ ok: boolean; has_git: boolean; sha: string | null }>(
-      `/api/projects/${projectId}/git-init`,
+      `/api/projects/${projectId}/init-git`,
+      { method: "POST" }
+    ),
+  listChatFiles: (chatId: number) =>
+    apiFetch<Array<{ chat_id: number; path: string; pinned: boolean }>>(`/api/chats/${chatId}/files`),
+  pinChatFile: (chatId: number, path: string, pinned = true) =>
+    apiFetch<{ chat_id: number; path: string; pinned: boolean }>(`/api/chats/${chatId}/files`, {
+      method: "POST",
+      body: JSON.stringify({ path, pinned }),
+    }),
+  compressChat: (chatId: number) =>
+    apiFetch<{ ok: boolean; compressed: boolean; summary: string; message_count: number }>(
+      `/api/chats/${chatId}/compress`,
       { method: "POST" }
     ),
   undoChatSnapshot: (chatId: number, sha: string) =>
