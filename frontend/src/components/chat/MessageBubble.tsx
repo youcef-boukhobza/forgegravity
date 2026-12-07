@@ -4,6 +4,7 @@ import { AlertTriangle, Brain, Check, CheckCircle2, Copy, Flame, Paperclip, Rota
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
+import { ActivityTimeline } from "@/components/chat/ActivityTimeline";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp } from "@/lib/motion";
@@ -12,6 +13,9 @@ import { useAppStore, type ChatMessageItem } from "@/store/appStore";
 
 interface MessageBubbleProps {
   message: ChatMessageItem;
+  hideCodeBlocks?: boolean;
+  onRetry?: () => void;
+  retryDisabled?: boolean;
 }
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
@@ -50,13 +54,29 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   );
 }
 
-function RichContent({ text, isStreaming }: { text: string; isStreaming?: boolean }) {
+function RichContent({
+  text,
+  isStreaming,
+  hideCodeBlocks = false,
+}: {
+  text: string;
+  isStreaming?: boolean;
+  hideCodeBlocks?: boolean;
+}) {
+  const { t } = useTranslation();
   const parts = text.split(/(```[\s\S]*?```)/g);
 
   return (
     <div className="space-y-2 text-[14px] leading-relaxed text-[#E8EAED]">
       {parts.map((part, idx) => {
         if (part.startsWith("```") && part.endsWith("```")) {
+          if (hideCodeBlocks) {
+            return (
+              <p key={idx} className="text-[12px] text-[#9CA3AF]">
+                {t("chat.code_hidden_in_project")}
+              </p>
+            );
+          }
           const inner = part.slice(3, -3);
           const firstNewline = inner.indexOf("\n");
           const lang = firstNewline >= 0 ? inner.slice(0, firstNewline).trim() : "";
@@ -86,7 +106,23 @@ function RichContent({ text, isStreaming }: { text: string; isStreaming?: boolea
   );
 }
 
-export function MessageBubble({ message }: MessageBubbleProps) {
+function isJsonObjectOrArray(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed !== null && typeof parsed === "object";
+  } catch {
+    return false;
+  }
+}
+
+export function MessageBubble({
+  message,
+  hideCodeBlocks = false,
+  onRetry,
+  retryDisabled = false,
+}: MessageBubbleProps) {
   const { t } = useTranslation();
   const activeChatId = useAppStore((s) => s.activeChatId);
   const activeProject = useAppStore((s) => s.activeProject);
@@ -160,10 +196,26 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     );
   }
 
+  const sanitizedContent = stripRawToolJson(message.content);
   const displayAssistantContent =
-    message.role === "assistant" && !message.isError
-      ? stripRawToolJson(message.content)
-      : message.content;
+    hideCodeBlocks && isJsonObjectOrArray(sanitizedContent) ? "" : sanitizedContent;
+  const toolCalls = message.toolCalls ?? [];
+  const otherToolCalls = toolCalls.filter(
+    (toolCall) => !["create_file", "write_file", "edit_file"].includes(toolCall.name)
+  );
+  const hasFileActivity = toolCalls.some((toolCall) =>
+    ["create_file", "write_file", "edit_file"].includes(toolCall.name)
+  );
+
+  if (
+    !displayAssistantContent.trim() &&
+    otherToolCalls.length === 0 &&
+    !hasFileActivity &&
+    !message.isError &&
+    !message.snapshotSha
+  ) {
+    return null;
+  }
 
   return (
     <motion.div {...fadeUp} className="flex items-start gap-3">
@@ -172,15 +224,17 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       </div>
 
       <div className="min-w-0 flex-1 space-y-2.5">
-        {message.toolCalls && message.toolCalls.length > 0 && (
+        {hasFileActivity && <ActivityTimeline toolCalls={toolCalls} />}
+
+        {otherToolCalls.length > 0 && (
           <div className="space-y-1.5">
-            {message.toolCalls.map((tc) => (
+            {otherToolCalls.map((tc) => (
               <ToolCallCard key={tc.callId} toolCall={tc} />
             ))}
           </div>
         )}
 
-        {(displayAssistantContent || (message.isStreaming && (!message.toolCalls || message.toolCalls.length === 0))) && (
+        {displayAssistantContent.trim() && (
           <div
             className={`glass-surface !rounded-2xl px-4 py-3 ${
               message.isError ? "border-[#F87171]/40 bg-[#F87171]/10" : ""
@@ -190,12 +244,35 @@ export function MessageBubble({ message }: MessageBubbleProps) {
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
                 <div className="min-w-0 flex-1">
-                  <RichContent text={displayAssistantContent} isStreaming={message.isStreaming} />
+                  <RichContent
+                    text={displayAssistantContent}
+                    isStreaming={message.isStreaming}
+                    hideCodeBlocks={hideCodeBlocks}
+                  />
                 </div>
               </div>
             ) : (
-              <RichContent text={displayAssistantContent} isStreaming={message.isStreaming} />
+              <RichContent
+                text={displayAssistantContent}
+                isStreaming={message.isStreaming}
+                hideCodeBlocks={hideCodeBlocks}
+              />
             )}
+          </div>
+        )}
+
+        {message.isError && onRetry && (
+          <div className="flex justify-start">
+            <GlassButton
+              variant="glass"
+              size="sm"
+              disabled={retryDisabled}
+              onClick={onRetry}
+              className="border-[#F87171]/30 text-[#FCA5A5] hover:border-[#F87171]/60"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{t("common.retry")}</span>
+            </GlassButton>
           </div>
         )}
 

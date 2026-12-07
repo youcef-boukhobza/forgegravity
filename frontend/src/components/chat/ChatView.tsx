@@ -144,7 +144,11 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
         activeModelMeta.supports_tools === false)
   );
 
-  const handleSend = async (text: string, attachments: AttachedFileItem[] = []) => {
+  const handleSend = async (
+    text: string,
+    attachments: AttachedFileItem[] = [],
+    appendUserMessage = true
+  ) => {
     const trimmed = text.trim();
     const displayText = trimmed || t("chat.analyze_attachments_default");
     const routeText =
@@ -188,15 +192,24 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
       }
     }
 
-    markFirstSessionMessageSent();
+    if (appendUserMessage) {
+      markFirstSessionMessageSent();
+    }
     if (mascotEnabled) {
       setMascotMood("thinking");
     }
-    addUserMessage(
-      displayText,
-      attachments.map(({ name, size }) => ({ name, size }))
-    );
-    if (smartSystemText) {
+    if (appendUserMessage) {
+      addUserMessage(
+        displayText,
+        attachments.map(({ name, size, content, truncated }) => ({
+          name,
+          size,
+          content,
+          truncated,
+        }))
+      );
+    }
+    if (smartSystemText && appendUserMessage) {
       addSystemMessage(smartSystemText);
     }
     startAssistantMessage();
@@ -214,7 +227,36 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
         size,
       })),
       mentioned_files: isGeneralChat ? [] : pinnedFiles,
+      retry: !appendUserMessage,
     });
+  };
+
+  const handleRetry = async (assistantMessage: (typeof messages)[number]) => {
+    if (isStreaming) return;
+    const currentMessages = useAppStore.getState().messages;
+    const failedIndex = currentMessages.findIndex((message) => message.id === assistantMessage.id);
+    if (failedIndex < 0) return;
+    const previousUser = currentMessages
+      .slice(0, failedIndex)
+      .reverse()
+      .find((message) => message.role === "user");
+    if (!previousUser) return;
+
+    const retryAttachments: AttachedFileItem[] = [];
+    for (const attachment of previousUser.attachments ?? []) {
+      if (typeof attachment.content !== "string") {
+        toast.error(t("chat.retry_attachments_unavailable"));
+        return;
+      }
+      retryAttachments.push({
+        name: attachment.name,
+        size: attachment.size,
+        content: attachment.content,
+        ...(attachment.truncated ? { truncated: true } : {}),
+      });
+    }
+
+    await handleSend(previousUser.content, retryAttachments, false);
   };
 
   const handleCancel = () => {
@@ -223,6 +265,18 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
       chat_id: activeChatId ?? 0,
     });
   };
+
+  const lastAssistantMessageId = [...messages]
+    .reverse()
+    .find((message) => message.role === "assistant")?.id;
+  const previousUserContent: string[] = [];
+  let latestUserContent = "";
+  for (const message of messages) {
+    previousUserContent.push(latestUserContent);
+    if (message.role === "user") {
+      latestUserContent = message.content;
+    }
+  }
 
   return (
     <main className="relative z-10 flex min-h-[calc(100vh-80px)] min-w-0 flex-1 flex-col justify-between">
@@ -290,9 +344,25 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
           </motion.div>
         ) : (
           <div className="space-y-4 pb-6">
-            {messages.map((msg) => (
-              <MessageBubble key={msg.id} message={msg} />
-            ))}
+            {messages.map((msg, index) => {
+              const hideCodeBlocks =
+                !isGeneralChat &&
+                activeToolMode !== "general" &&
+                !userAskedForCode(previousUserContent[index]);
+              return (
+                <MessageBubble
+                  key={msg.id}
+                  message={msg}
+                  hideCodeBlocks={hideCodeBlocks}
+                  onRetry={
+                    msg.isError && msg.id === lastAssistantMessageId
+                      ? () => void handleRetry(msg)
+                      : undefined
+                  }
+                  retryDisabled={isStreaming}
+                />
+              );
+            })}
             <div ref={bottomRef} />
           </div>
         )}

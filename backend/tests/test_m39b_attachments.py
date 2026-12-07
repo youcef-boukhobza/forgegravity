@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlmodel import Session, select
 
 from app.agent.loop import run_react_loop
 from app.config import settings
-from app.db import init_db
+from app.db import get_engine, init_db
 from app.main import app
+from app.models import Message
 
 
 class _AttachmentFakeOllama:
@@ -99,3 +101,57 @@ def test_ws_send_message_forwards_attachments(tmp_path: Path, monkeypatch: Any) 
     assert any(f.get("type") == "done" for f in frames)
     assert captured["attachments"] == [{"name": "snippet.py", "content": "print(42)", "size": 9}]
     assert "snippet.py" in captured["user_text"]
+
+
+def test_ws_retry_reuses_failed_user_message_and_forwards_attachments(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    db_file = tmp_path / "ws_retry.db"
+    init_db(db_url=f"sqlite:///{db_file}", default_project_path=tmp_path)
+
+    calls: list[dict[str, Any]] = []
+
+    async def _check_model_supports_tools(self: Any, model: str) -> bool:
+        return False
+
+    async def _fake_loop(**kwargs: Any) -> list[dict[str, Any]]:
+        calls.append(kwargs)
+        raise RuntimeError("temporary model failure")
+
+    monkeypatch.setattr("app.main.OllamaClient.check_model_supports_tools", _check_model_supports_tools)
+    monkeypatch.setattr("app.main.run_react_loop", _fake_loop)
+
+    test_client = TestClient(app)
+    payload = {
+        "type": "send_message",
+        "chat_id": 0,
+        "general_chat": True,
+        "model": "qwen2.5-coder:7b",
+        "text": "Review this file",
+        "attachments": [{"name": "notes.txt", "content": "retry payload", "size": 13}],
+    }
+
+    with test_client.websocket_connect("/ws") as ws:
+        ws.send_json(payload)
+        first_frames = []
+        while not any(frame.get("type") == "done" for frame in first_frames):
+            frame = ws.receive_json()
+            first_frames.append(frame)
+        chat_id = next(frame["chat_id"] for frame in first_frames if frame.get("type") == "chat_meta")
+
+        ws.send_json({**payload, "chat_id": chat_id, "retry": True})
+        retry_frames = []
+        while not any(frame.get("type") == "done" for frame in retry_frames):
+            frame = ws.receive_json()
+            retry_frames.append(frame)
+
+    assert any(frame.get("type") == "error" for frame in first_frames)
+    assert any(frame.get("type") == "error" for frame in retry_frames)
+    assert calls[1]["history"] == []
+    assert calls[1]["user_text"] == "Review this file"
+    assert calls[1]["attachments"][0]["content"] == "retry payload"
+    with Session(get_engine()) as session:
+        user_messages = session.exec(
+            select(Message).where(Message.chat_id == chat_id, Message.role == "user")
+        ).all()
+    assert len(user_messages) == 1

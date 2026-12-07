@@ -356,7 +356,9 @@ function ForgeAppShell() {
                     language: fileData.language,
                   });
                 })
-                .catch(() => {});
+                .catch((err) => {
+                  toast.error(err instanceof Error ? err.message : t("errors.generic"));
+                });
               void api
                 .getProjectFiles(projId)
                 .then((res) => setProjectFiles(res.files))

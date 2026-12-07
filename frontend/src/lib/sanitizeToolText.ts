@@ -1,11 +1,11 @@
 /**
- * Strip raw tool-call payloads (<tool_call>, fenced tool JSON, or {"name": ..., "arguments": ...})
- * from assistant text so internal tool invocation syntax never leaks into chat bubbles.
+ * Strip private reasoning and raw tool-call payloads from assistant text before rendering.
  */
 export function stripRawToolJson(rawText: string): string {
   if (!rawText) return "";
 
   let cleaned = rawText
+    .replace(/<(thought|think|analysis|reasoning)\s*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "")
     .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, "")
     .replace(/Action\s*:\s*[A-Za-z0-9_-]+\s*(?:\r?\n)+\s*(?:Action\s+)?Input\s*:\s*\{[\s\S]*?\}/gi, "")
     .replace(/```(?:json)?\s*([\s\S]*?)\s*```/gi, (full, inner: string) => {

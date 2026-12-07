@@ -435,6 +435,77 @@ def _strip_tool_call_blocks(text: str) -> str:
     return result.strip()
 
 
+class _ThoughtTagFilter:
+    """Suppress tagged internal reasoning while preserving streamed user-facing text."""
+
+    _OPEN_TAGS = ("<thought>", "<think>", "<analysis>", "<reasoning>")
+    _CLOSE_TAGS = ("</thought>", "</think>", "</analysis>", "</reasoning>")
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._inside_thought = False
+
+    @staticmethod
+    def _find_marker(text: str, markers: tuple[str, ...]) -> tuple[int, str] | None:
+        lowered = text.lower()
+        matches = [(lowered.find(marker), marker) for marker in markers]
+        matches = [(index, marker) for index, marker in matches if index >= 0]
+        return min(matches, default=None)
+
+    @staticmethod
+    def _partial_marker_length(text: str, markers: tuple[str, ...]) -> int:
+        lowered = text.lower()
+        for length in range(min(len(lowered), max(map(len, markers)) - 1), 0, -1):
+            suffix = lowered[-length:]
+            if any(marker.startswith(suffix) for marker in markers):
+                return length
+        return 0
+
+    def feed(self, text: str) -> str:
+        self._buffer += text
+        visible: list[str] = []
+
+        while self._buffer:
+            if self._inside_thought:
+                marker = self._find_marker(self._buffer, self._CLOSE_TAGS)
+                if marker is None:
+                    keep = self._partial_marker_length(self._buffer, self._CLOSE_TAGS)
+                    self._buffer = self._buffer[-keep:] if keep else ""
+                    break
+                index, closing_tag = marker
+                self._buffer = self._buffer[index + len(closing_tag) :]
+                self._inside_thought = False
+                continue
+
+            marker = self._find_marker(self._buffer, self._OPEN_TAGS)
+            if marker is None:
+                keep = self._partial_marker_length(self._buffer, self._OPEN_TAGS)
+                if keep:
+                    visible.append(self._buffer[:-keep])
+                    self._buffer = self._buffer[-keep:]
+                else:
+                    visible.append(self._buffer)
+                    self._buffer = ""
+                break
+
+            index, opening_tag = marker
+            visible.append(self._buffer[:index])
+            self._buffer = self._buffer[index + len(opening_tag) :]
+            self._inside_thought = True
+
+        return "".join(visible)
+
+    def finish(self) -> str:
+        if self._inside_thought:
+            self._buffer = ""
+            return ""
+        visible = self._buffer
+        self._buffer = ""
+        if any(tag.startswith(visible.lower()) for tag in self._OPEN_TAGS):
+            return ""
+        return visible
+
+
 def _parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
     """Parse tool calls when a model emits raw JSON, fenced JSON, ReAct Action, or <tool_call> tags."""
     calls, _invalid = parse_fallback_tool_calls_with_status(text)
@@ -634,6 +705,37 @@ async def run_react_loop(
         pending_text_parts: list[str] = []
         hold_mode = False
         collected_tool_calls: list[dict[str, Any]] = []
+        thought_filter = _ThoughtTagFilter()
+
+        async def _process_visible_delta(delta: str) -> None:
+            nonlocal hold_mode
+            if not delta:
+                return
+            assistant_text_parts.append(delta)
+            if not enable_tools:
+                await emit({"type": "token", "chat_id": chat_id, "delta": delta})
+            elif hold_mode:
+                pending_text_parts.append(delta)
+            else:
+                trig_candidates = [
+                    idx
+                    for idx in (
+                        delta.find("{"),
+                        delta.find("<"),
+                        delta.find("`"),
+                        delta.lower().find("action:"),
+                    )
+                    if idx >= 0
+                ]
+                if trig_candidates or '"name"' in delta or '"arguments"' in delta:
+                    trig_idx = min(trig_candidates) if trig_candidates else 0
+                    safe_prefix = delta[:trig_idx]
+                    if safe_prefix:
+                        await emit({"type": "token", "chat_id": chat_id, "delta": safe_prefix})
+                    hold_mode = True
+                    pending_text_parts.append(delta[trig_idx:])
+                else:
+                    await emit({"type": "token", "chat_id": chat_id, "delta": delta})
 
         async for chunk in ollama_client.chat_stream(
             model=model,
@@ -646,35 +748,11 @@ async def run_react_loop(
 
             delta, chunk_calls = _extract_chunk_fields(chunk)
             if delta:
-                assistant_text_parts.append(delta)
-                if not enable_tools:
-                    await emit({"type": "token", "chat_id": chat_id, "delta": delta})
-                elif hold_mode:
-                    pending_text_parts.append(delta)
-                else:
-                    # Check if this chunk starts a potential JSON/XML/Markdown tool payload
-                    trig_candidates = [
-                        idx
-                        for idx in (
-                            delta.find("{"),
-                            delta.find("<"),
-                            delta.find("`"),
-                            delta.lower().find("action:"),
-                        )
-                        if idx >= 0
-                    ]
-                    if trig_candidates or '"name"' in delta or '"arguments"' in delta:
-                        trig_idx = min(trig_candidates) if trig_candidates else 0
-                        safe_prefix = delta[:trig_idx]
-                        if safe_prefix:
-                            await emit({"type": "token", "chat_id": chat_id, "delta": safe_prefix})
-                        hold_mode = True
-                        pending_text_parts.append(delta[trig_idx:])
-                    else:
-                        await emit({"type": "token", "chat_id": chat_id, "delta": delta})
+                await _process_visible_delta(thought_filter.feed(delta))
             if chunk_calls and enable_tools:
                 collected_tool_calls.extend(chunk_calls)
 
+        await _process_visible_delta(thought_filter.finish())
         raw_assistant_content = "".join(assistant_text_parts)
         assistant_content = _strip_tool_call_blocks(raw_assistant_content) if enable_tools else raw_assistant_content
 
@@ -685,11 +763,7 @@ async def run_react_loop(
                 collected_tool_calls.extend(fallback_calls)
                 pending_text_parts.clear()
             elif invalid_parse:
-                if pending_text_parts:
-                    safe_tail = _strip_tool_call_blocks("".join(pending_text_parts))
-                    if safe_tail:
-                        await emit({"type": "token", "chat_id": chat_id, "delta": safe_tail})
-                    pending_text_parts.clear()
+                pending_text_parts.clear()
                 await emit(
                     {
                         "type": "tool_parse_warning",
@@ -699,7 +773,7 @@ async def run_react_loop(
                 )
                 assistant_msg = {
                     "role": "assistant",
-                    "content": raw_assistant_content,
+                    "content": assistant_content,
                     "tool_mode": tool_mode,
                 }
                 messages.append(assistant_msg)

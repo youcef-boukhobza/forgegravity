@@ -100,7 +100,7 @@ export interface ChatMessageItem {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
-  attachments?: Array<{ name: string; size: number }>;
+  attachments?: Array<{ name: string; size: number; content?: string; truncated?: boolean }>;
   toolCalls?: ToolCallEntry[];
   isStreaming?: boolean;
   isError?: boolean;
@@ -213,7 +213,10 @@ interface AppStoreState {
   addTerminalEntry: (entry: Omit<TerminalEntry, "id" | "timestamp">) => void;
   clearTerminal: () => void;
 
-  addUserMessage: (text: string, attachments?: Array<{ name: string; size: number }>) => void;
+  addUserMessage: (
+    text: string,
+    attachments?: Array<{ name: string; size: number; content?: string; truncated?: boolean }>
+  ) => void;
   addSystemMessage: (text: string) => void;
   startAssistantMessage: () => void;
   appendToken: (delta: string) => void;

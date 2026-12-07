@@ -198,10 +198,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                             existing_cf.pinned = True
 
             prior_rows = session.exec(
-                select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.asc())
+                select(Message)
+                .where(Message.chat_id == chat_id)
+                .order_by(Message.created_at.asc(), Message.id.asc())
             ).all()
+            is_retry = (
+                data.get("retry") is True
+                and bool(prior_rows)
+                and prior_rows[-1].role == "user"
+                and prior_rows[-1].content == text
+            )
+            context_rows = prior_rows[:-1] if is_retry else prior_rows
             history: list[dict[str, Any]] = []
-            for row in prior_rows:
+            for row in context_rows:
                 item: dict[str, Any] = {"role": row.role, "content": row.content}
                 if row.tool_calls_json:
                     try:
@@ -212,9 +221,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     item["tool_call_id"] = row.tool_call_id
                 history.append(item)
 
-            turn_number = sum(1 for row in prior_rows if row.role == "user") + 1
-            user_msg = Message(chat_id=chat_id, role="user", content=text)
-            session.add(user_msg)
+            turn_number = sum(1 for row in prior_rows if row.role == "user") + (0 if is_retry else 1)
+            if not is_retry:
+                session.add(Message(chat_id=chat_id, role="user", content=text))
             chat.updated_at = utc_now()
             chat_title = chat.title
             session.commit()
