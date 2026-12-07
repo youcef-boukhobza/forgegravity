@@ -124,7 +124,16 @@
     "remove_pin": "إزالة {{path}}",
     "mention_empty": "لا توجد ملفات مطابقة",
     "start_new_chat": "بدء محادثة جديدة",
-    "change_model": "تغيير النموذج"
+    "change_model": "تغيير النموذج",
+    "use_tools_instead_of_printing": "الرجاء استخدام الأدوات لإنشاء الملفات بدلاً من طباعتها هنا."
+  },
+  "tools": {
+    "creating_file": "جاري إنشاء الملف {{path}}...",
+    "created_file": "تم إنشاء {{path}} بنجاح",
+    "create_failed": "تعذر إنشاء الملف {{path}}",
+    "editing_file": "جاري تعديل الملف {{path}}...",
+    "edited_file": "تم تعديل {{path}} بنجاح",
+    "edit_failed": "تعذر تعديل الملف {{path}}"
   },
   "smart_forge": {
     "selected": "Smart Forge: تم اختيار {{model}} لأن {{reason}}.",

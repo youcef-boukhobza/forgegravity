@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Eye, EyeOff, Info, Loader2, RotateCcw, Sparkles } from "lucide-react";
+import { EyeOff, Info, Loader2, RotateCcw, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { forgeWs } from "@/api/ws";
 import { Forge } from "@/components/mascot/Forge";
 import { SpeechBubble } from "@/components/mascot/SpeechBubble";
 import { GlassButton } from "@/components/ui/GlassButton";
-import { fadeUp, scaleIn, spring } from "@/lib/motion";
+import { scaleIn, spring } from "@/lib/motion";
 import { playMascotChime } from "@/lib/sound";
 import { type MascotMood, useAppStore } from "@/store/appStore";
 
@@ -25,6 +25,7 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
     mascotBubble,
     showWelcomeOverlay,
     onboardingCompleted,
+    messages,
     setMascotMood,
     setMascotBubble,
     setMascotEnabled,
@@ -118,7 +119,7 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
           if (curMood === "thinking" || curMood === "working") {
             setMascotMood("peek");
           } else if (curMood === "happy" || curMood === "confused") {
-            schedulePeek(2200);
+            schedulePeek(1800);
           }
           break;
         }
@@ -132,22 +133,7 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
   }, [setMascotMood]);
 
   if (!mascotEnabled) {
-    return (
-      <motion.div
-        {...fadeUp}
-        className="fixed end-6 bottom-6 z-40"
-      >
-        <GlassButton
-          variant="glass"
-          size="sm"
-          onClick={() => setMascotEnabled(true)}
-          aria-label={t("mascot.show_forge")}
-        >
-          <Eye className="h-3.5 w-3.5 text-[#FF7A45]" />
-          <span>{t("mascot.show_forge")}</span>
-        </GlassButton>
-      </motion.div>
-    );
+    return null;
   }
 
   // During onboarding wizard, OnboardingWizard renders Forge inline
@@ -202,63 +188,56 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
         </motion.div>
       </dialog>
 
-      {/* Corner Floating / Peek Mascot */}
-      <AnimatePresence>
-        {!showWelcomeOverlay && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.85, y: 20 }}
-            transition={spring}
-            className="fixed end-4 bottom-4 z-40 flex items-center gap-3"
-          >
-            <SpeechBubble text={mascotBubble} placement="left" />
+      {/* Corner Floating / Peek Mascot (only when chat has messages; empty state hosts center Forge via layoutId) */}
+      {!showWelcomeOverlay && messages.length > 0 && (
+        <div className="fixed end-4 bottom-4 z-40 flex items-center gap-3">
+          <SpeechBubble text={mascotBubble} placement="left" />
 
-            <AnimatePresence>
-              {mascotMood === "thinking" && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.85 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.85 }}
-                  transition={spring}
-                  className="glass-surface flex h-8 w-8 items-center justify-center !rounded-full border border-[#FF7A45]/35"
-                >
-                  <Loader2
-                    className={`h-4 w-4 text-[#FF7A45] ${
-                      prefersReducedMotion ? "" : "animate-spin"
-                    }`}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
-              <div
-                onMouseEnter={() => {
-                  if (useAppStore.getState().mascotMood === "peek") {
-                    setMascotMood("laughing");
-                  }
-                }}
-                onMouseLeave={() => {
-                  if (useAppStore.getState().mascotMood === "laughing") {
-                    setMascotMood("peek");
-                  }
-                }}
-                className="flex h-[76px] w-[76px] items-center justify-center"
+          <AnimatePresence>
+            {(mascotMood === "thinking" || mascotMood === "working") && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.85 }}
+                transition={spring}
+                className="glass-surface flex h-8 w-8 items-center justify-center !rounded-full border border-[#FF7A45]/35"
               >
+                <Loader2
+                  className={`h-4 w-4 text-[#FF7A45] ${
+                    prefersReducedMotion ? "" : "animate-spin"
+                  }`}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
+            <div
+              onMouseEnter={() => {
+                if (useAppStore.getState().mascotMood === "peek") {
+                  setMascotMood("laughing");
+                }
+              }}
+              onMouseLeave={() => {
+                if (useAppStore.getState().mascotMood === "laughing") {
+                  setMascotMood("peek");
+                }
+              }}
+              className="flex h-[76px] w-[76px] items-center justify-center"
+            >
+              <motion.div layoutId="forge-shared-mascot" transition={spring}>
                 <Popover.Trigger asChild>
-                  <motion.button
+                  <button
                     type="button"
                     aria-label={t("mascot.interact_aria")}
                     onClick={() => setPopoverOpen((v) => !v)}
-                    whileTap={{ scale: 0.96 }}
-                    transition={{ duration: 0.2 }}
-                    className="group relative flex cursor-pointer items-center justify-center rounded-2xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7A45]"
+                    className="group relative flex cursor-pointer items-center justify-center rounded-2xl p-1 transition-transform duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7A45]"
                   >
                     <Forge mood={mascotMood} size={64} />
-                  </motion.button>
+                  </button>
                 </Popover.Trigger>
-              </div>
+              </motion.div>
+            </div>
 
               <Popover.Portal>
                 <Popover.Content
@@ -325,9 +304,8 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
                 </Popover.Content>
               </Popover.Portal>
             </Popover.Root>
-          </motion.div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
     </>
   );
 }

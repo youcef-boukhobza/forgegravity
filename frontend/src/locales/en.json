@@ -124,7 +124,16 @@
     "remove_pin": "Unpin {{path}}",
     "mention_empty": "No matching project files",
     "start_new_chat": "Start New Chat",
-    "change_model": "Switch Model"
+    "change_model": "Switch Model",
+    "use_tools_instead_of_printing": "Please use the file tools to create or edit files instead of printing full code here."
+  },
+  "tools": {
+    "creating_file": "Creating {{path}}...",
+    "created_file": "Created {{path}} successfully",
+    "create_failed": "Failed to create {{path}}",
+    "editing_file": "Editing {{path}}...",
+    "edited_file": "Edited {{path}} successfully",
+    "edit_failed": "Failed to edit {{path}}"
   },
   "smart_forge": {
     "selected": "Smart Forge: Selected {{model}} because {{reason}}.",

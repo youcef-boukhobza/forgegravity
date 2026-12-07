@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MotionConfig } from "framer-motion";
+import { LayoutGroup, MotionConfig } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { Toaster, toast } from "sonner";
 import { api } from "@/api/client";
@@ -404,7 +404,7 @@ function ForgeAppShell() {
       ) : showOnboarding ? (
         <OnboardingWizard onComplete={() => void handleWizardComplete()} />
       ) : (
-        <>
+        <LayoutGroup>
           <TopBar
             onOpenSetup={() => setForceWizard(true)}
             onOpenModelSettings={() => openSettings("models")}
@@ -428,7 +428,7 @@ function ForgeAppShell() {
             onOpenSetup={() => setForceWizard(true)}
           />
           <KeyboardShortcutsDialog />
-        </>
+        </LayoutGroup>
       )}
 
       <Toaster

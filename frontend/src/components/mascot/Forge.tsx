@@ -50,22 +50,24 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
   const pupilX = isThinking ? 0 : mouse.x;
   const pupilY = isThinking ? -3 : mouse.y;
 
-  // Body animation variants per state
+  const isRtl = typeof document !== "undefined" && document.documentElement.dir === "rtl";
+
+  // Body animation variants per state (explicit x/scale reset prevents sticky transforms)
   const bodyAnimate = prefersReducedMotion
     ? {}
     : isWorking
-      ? { rotate: [-1.2, 1.2, -1.2], y: [0, -1, 0] }
+      ? { x: 0, scale: 1, rotate: [-1.2, 1.2, -1.2], y: [0, -1, 0] }
       : isHappy
-        ? { y: [0, -10, 0, -5, 0], scale: [1, 1.04, 1] }
+        ? { x: 0, rotate: 0, y: [0, -10, 0, -5, 0], scale: [1, 1.04, 1] }
         : isConfused
-          ? { rotate: 14, y: 0 }
+          ? { x: 0, scale: 1, rotate: 14, y: 0 }
           : isLaughing
-            ? { y: [0, -3, 0], rotate: [-1.5, 1.5, 0] }
+            ? { scale: 1.05, x: 0, y: -2, rotate: 0 }
             : isWaving
-              ? { rotate: [-4, 0, -3, 0], y: [0, -3, 0] }
+              ? { x: 0, scale: 1, rotate: [-4, 0, -3, 0], y: [0, -3, 0] }
               : isPeek
-                ? { x: 8, y: 6 }
-                : { y: [-2, 2, -2], rotate: 0 };
+                ? { x: isRtl ? -18 : 18, y: 12, scale: 1, rotate: 0 }
+                : { x: 0, scale: 1, y: [-2, 2, -2], rotate: 0 };
 
   const bodyTransition = isWorking
     ? { duration: 0.28, repeat: Infinity, ease: "easeInOut" as const }

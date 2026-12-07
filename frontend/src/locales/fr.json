@@ -124,7 +124,16 @@
     "remove_pin": "Détacher {{path}}",
     "mention_empty": "Aucun fichier correspondant",
     "start_new_chat": "Nouvelle discussion",
-    "change_model": "Changer de modèle"
+    "change_model": "Changer de modèle",
+    "use_tools_instead_of_printing": "Veuillez utiliser les outils de fichiers pour créer ou modifier les fichiers au lieu d'afficher le code ici."
+  },
+  "tools": {
+    "creating_file": "Création de {{path}}...",
+    "created_file": "{{path}} créé avec succès",
+    "create_failed": "Échec de création de {{path}}",
+    "editing_file": "Modification de {{path}}...",
+    "edited_file": "{{path}} modifié avec succès",
+    "edit_failed": "Échec de modification de {{path}}"
   },
   "smart_forge": {
     "selected": "Smart Forge : {{model}} sélectionné car {{reason}}.",

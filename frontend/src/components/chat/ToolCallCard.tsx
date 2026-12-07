@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckCircle2, ChevronDown, Loader2, Terminal, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, FileCode2, Loader2, Terminal, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DiffViewer } from "@/components/chat/DiffViewer";
 import type { ToolCallEntry } from "@/store/appStore";
@@ -20,9 +20,30 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
         ? "border-s-[#FF7A45]"
         : "border-s-[#60A5FA]";
 
-  const argsPreview = Object.entries(toolCall.args)
-    .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
-    .join(" ");
+  const isCreateOrWrite = toolCall.name === "create_file" || toolCall.name === "write_file";
+  const isEdit = toolCall.name === "edit_file";
+  const isFileWriteTool = isCreateOrWrite || isEdit;
+  const filePath = typeof toolCall.args.path === "string" ? toolCall.args.path : "";
+
+  const friendlyLabel = isCreateOrWrite
+    ? toolCall.status === "running"
+      ? t("tools.creating_file", { path: filePath })
+      : toolCall.status === "success"
+        ? t("tools.created_file", { path: filePath })
+        : t("tools.create_failed", { path: filePath })
+    : isEdit
+      ? toolCall.status === "running"
+        ? t("tools.editing_file", { path: filePath })
+        : toolCall.status === "success"
+          ? t("tools.edited_file", { path: filePath })
+          : t("tools.edit_failed", { path: filePath })
+      : null;
+
+  const argsPreview = isFileWriteTool
+    ? ""
+    : Object.entries(toolCall.args)
+        .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+        .join(" ");
 
   return (
     <div className={`glass-surface overflow-hidden border-s-[3px] ${borderColor} !rounded-xl`}>
@@ -41,14 +62,27 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
             <XCircle className="h-4 w-4 shrink-0 text-[#F87171]" />
           )}
 
-          <Terminal className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
-          <span className="font-mono text-[12.5px] font-semibold text-[#E8EAED]">
-            {toolCall.name}
-          </span>
-          {argsPreview && (
-            <span className="truncate font-mono text-[12px] text-[#9CA3AF]">
-              {argsPreview}
+          {isFileWriteTool ? (
+            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
+          ) : (
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+          )}
+
+          {friendlyLabel ? (
+            <span className="truncate text-[12.5px] font-medium text-[#E8EAED]">
+              {friendlyLabel}
             </span>
+          ) : (
+            <>
+              <span className="font-mono text-[12.5px] font-semibold text-[#E8EAED]">
+                {toolCall.name}
+              </span>
+              {argsPreview && (
+                <span className="truncate font-mono text-[12px] text-[#9CA3AF]">
+                  {argsPreview}
+                </span>
+              )}
+            </>
           )}
         </div>
 

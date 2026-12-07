@@ -10,8 +10,32 @@ import { MessageBubble } from "@/components/chat/MessageBubble";
 import { RunCommandModal } from "@/components/chat/RunCommandModal";
 import { Forge } from "@/components/mascot/Forge";
 import { GlassButton } from "@/components/ui/GlassButton";
-import { fadeUp } from "@/lib/motion";
+import { fadeUp, spring } from "@/lib/motion";
 import { useAppStore } from "@/store/appStore";
+
+const FENCE_BLOCK_RE = /```[\s\S]*?```/g;
+const SHOW_CODE_HINTS = [
+  "show me the code",
+  "show code",
+  "print the code",
+  "display the code",
+  "أرني الكود",
+  "اعرض الكود",
+  "اظهر الكود",
+  "montre-moi le code",
+  "affiche le code",
+];
+
+function hasLongCodeBlock(content: string): boolean {
+  const matches = content.match(FENCE_BLOCK_RE);
+  if (!matches) return false;
+  return matches.some((block) => block.split(/\r?\n/).length > 22);
+}
+
+function userAskedForCode(prompt: string): boolean {
+  const lower = prompt.toLowerCase();
+  return SHOW_CODE_HINTS.some((hint) => lower.includes(hint));
+}
 
 interface ChatViewProps {
   onOpenModelSettings: () => void;
@@ -31,10 +55,15 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     gitWarningVisible,
     pinnedFiles,
     ollamaUrl,
+    mascotEnabled,
+    onboardingCompleted,
+    showWelcomeOverlay,
+    activeToolMode,
     addUserMessage,
     addSystemMessage,
     startAssistantMessage,
     markFirstSessionMessageSent,
+    setMascotMood,
     setConfig,
     setProjectHasGit,
     setActiveChatModel,
@@ -43,6 +72,7 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
 
   const [initializingGit, setInitializingGit] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const interceptedMsgIdsRef = useRef<Set<string>>(new Set());
 
   const isGeneralChat = activeProject === null;
 
@@ -63,6 +93,42 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  // Intercept long printed code blocks in project mode when no file-write tools were used
+  useEffect(() => {
+    if (isStreaming || isGeneralChat || activeToolMode === "general" || messages.length === 0) {
+      return;
+    }
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "assistant" || last.isStreaming || last.isError) {
+      return;
+    }
+    if (interceptedMsgIdsRef.current.has(last.id)) {
+      return;
+    }
+    const usedWriteTools = Boolean(
+      last.toolCalls?.some(
+        (tc) => tc.name === "create_file" || tc.name === "write_file" || tc.name === "edit_file"
+      )
+    );
+    if (usedWriteTools || !hasLongCodeBlock(last.content)) {
+      return;
+    }
+
+    let prevUserContent = "";
+    for (let i = messages.length - 2; i >= 0; i -= 1) {
+      if (messages[i].role === "user") {
+        prevUserContent = messages[i].content;
+        break;
+      }
+    }
+    if (prevUserContent && userAskedForCode(prevUserContent)) {
+      return;
+    }
+
+    interceptedMsgIdsRef.current.add(last.id);
+    addSystemMessage(t("chat.use_tools_instead_of_printing"));
+  }, [messages, isStreaming, isGeneralChat, activeToolMode, addSystemMessage, t]);
 
   const activeEffectiveModel = (activeChatId && activeChatModel) || selectedModel;
   const activeModelMeta = availableModels.find((m) => m.name === activeEffectiveModel);
@@ -115,6 +181,9 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     }
 
     markFirstSessionMessageSent();
+    if (mascotEnabled) {
+      setMascotMood("thinking");
+    }
     addUserMessage(text);
     if (smartSystemText) {
       addSystemMessage(smartSystemText);
@@ -177,7 +246,14 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
             {...fadeUp}
             className="flex flex-1 flex-col items-center justify-center py-8 text-center"
           >
-            <Forge mood="idle" size={136} />
+            {mascotEnabled && onboardingCompleted && !showWelcomeOverlay && (
+              <motion.div
+                layoutId="forge-shared-mascot"
+                transition={spring}
+              >
+                <Forge mood="idle" size={136} />
+              </motion.div>
+            )}
             <h1 className="mt-4 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
               {t("chat.welcome_headline")}
             </h1>

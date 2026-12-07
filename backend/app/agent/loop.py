@@ -182,6 +182,30 @@ _DANGEROUS_COMMAND_PATTERNS = (
 )
 
 
+_FENCE_BLOCK_RE = re.compile(r"```[^\n]*\n([\s\S]*?)```")
+_SHOW_CODE_HINTS = (
+    "show me the code",
+    "print the code",
+    "display the code",
+    "أرني الكود",
+    "اعرض الكود",
+    "اطبع الكود",
+    "montre le code",
+)
+
+
+def _user_asked_to_show_code(user_text: str) -> bool:
+    lower = (user_text or "").lower()
+    return any(hint in lower for hint in _SHOW_CODE_HINTS)
+
+
+def _has_long_code_block(text: str, min_lines: int = 20) -> bool:
+    for match in _FENCE_BLOCK_RE.finditer(text or ""):
+        if len(match.group(1).splitlines()) > min_lines:
+            return True
+    return False
+
+
 def count_diff_changed_lines(diff_text: str) -> int:
     """Count added/removed content lines inside a unified diff."""
     count = 0
@@ -453,6 +477,7 @@ async def run_react_loop(
     ]
     generated_messages: list[dict[str, Any]] = []
     had_tool_success = False
+    did_nudge_code = False
     turn_snapshot_sha: str | None = None
     git_warning_sent = False
     mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "ask"
@@ -577,6 +602,31 @@ async def run_react_loop(
             pending_text_parts.clear()
 
         if not collected_tool_calls:
+            if (
+                enable_tools
+                and not did_nudge_code
+                and not _user_asked_to_show_code(user_text)
+                and _has_long_code_block(assistant_content, min_lines=20)
+            ):
+                did_nudge_code = True
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": assistant_content,
+                    }
+                )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "RULE 1 & RULE 2 violation: Do NOT print long code blocks in chat. "
+                            "Call `create_file(path, content)` or `edit_file(path, old_text, new_text)` "
+                            "right now to write the files into the project."
+                        ),
+                    }
+                )
+                continue
+
             assistant_msg = {
                 "role": "assistant",
                 "content": assistant_content,
