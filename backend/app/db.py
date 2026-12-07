@@ -46,9 +46,36 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             conn.execute(text("ALTER TABLE messages ADD COLUMN snapshot_sha TEXT"))
         if msg_cols and "tool_mode" not in msg_cols:
             conn.execute(text("ALTER TABLE messages ADD COLUMN tool_mode TEXT DEFAULT 'native'"))
-        chat_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(chats)")).fetchall()}
+        chat_info = conn.execute(text("PRAGMA table_info(chats)")).fetchall()
+        chat_cols = {row[1] for row in chat_info}
         if chat_cols and "compressed_backup" not in chat_cols:
             conn.execute(text("ALTER TABLE chats ADD COLUMN compressed_backup TEXT"))
+        proj_id_col = next((row for row in chat_info if row[1] == "project_id"), None)
+        if proj_id_col and proj_id_col[3] == 1:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE chats_new (
+                        id INTEGER PRIMARY KEY,
+                        project_id INTEGER REFERENCES projects(id),
+                        title VARCHAR NOT NULL,
+                        model VARCHAR,
+                        compressed_backup TEXT,
+                        created_at DATETIME NOT NULL,
+                        updated_at DATETIME NOT NULL
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO chats_new (id, project_id, title, model, compressed_backup, created_at, updated_at) "
+                    "SELECT id, project_id, title, model, compressed_backup, created_at, updated_at FROM chats"
+                )
+            )
+            conn.execute(text("DROP TABLE chats"))
+            conn.execute(text("ALTER TABLE chats_new RENAME TO chats"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_chats_project_id ON chats (project_id)"))
 
     with Session(engine) as session:
         defaults = {

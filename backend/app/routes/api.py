@@ -65,6 +65,7 @@ class PinFileRequest(BaseModel):
 
 class ChatCreateRequest(BaseModel):
     project_id: int | None = None
+    general_chat: bool = False
     title: str = "New Chat"
     model: str | None = None
 
@@ -426,10 +427,13 @@ def open_project(
 @router.get("/chats")
 def list_chats(
     project_id: int | None = None,
+    general_only: bool = False,
     session: Session = Depends(get_session),
 ) -> list[Chat]:
     stmt = select(Chat).order_by(Chat.updated_at.desc())
-    if project_id is not None:
+    if general_only or project_id == 0:
+        stmt = stmt.where(Chat.project_id.is_(None))
+    elif project_id is not None:
         stmt = stmt.where(Chat.project_id == project_id)
     return list(session.exec(stmt).all())
 
@@ -439,12 +443,15 @@ def create_chat(
     payload: ChatCreateRequest,
     session: Session = Depends(get_session),
 ) -> Chat:
-    project_id = payload.project_id
-    if project_id is None:
-        first_project = session.exec(select(Project).order_by(Project.last_opened.desc())).first()
-        if first_project is None or first_project.id is None:
-            raise HTTPException(status_code=400, detail="No active project found.")
-        project_id = first_project.id
+    if payload.general_chat or payload.project_id == 0:
+        project_id: int | None = None
+    else:
+        project_id = payload.project_id
+        if project_id is None:
+            first_project = session.exec(select(Project).order_by(Project.last_opened.desc())).first()
+            if first_project is None or first_project.id is None:
+                raise HTTPException(status_code=400, detail="No active project found.")
+            project_id = first_project.id
 
     chosen_model = (payload.model or "").strip() or get_setting(session, "selected_model", "") or None
     chat = Chat(
@@ -525,6 +532,8 @@ def undo_chat_snapshot(
     chat = session.get(Chat, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found.")
+    if chat.project_id is None:
+        raise HTTPException(status_code=400, detail="General chat has no project.")
     project = session.get(Project, chat.project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found.")
@@ -558,6 +567,8 @@ def pin_chat_file(
     chat = session.get(Chat, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found.")
+    if chat.project_id is None:
+        raise HTTPException(status_code=400, detail="General chat has no project.")
     project = session.get(Project, chat.project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found.")

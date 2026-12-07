@@ -171,9 +171,9 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
           {...scaleIn}
           className="glass-elevated flex flex-col items-center p-8 text-center !rounded-[24px]"
         >
-          <motion.div layoutId="forge-mascot-shell" transition={spring}>
+          <div>
             <Forge mood="wave" size={220} />
-          </motion.div>
+          </div>
 
           <div className="glass-surface mt-3 w-full px-5 py-4 text-start !rounded-2xl">
             <h1
@@ -206,7 +206,6 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
       <AnimatePresence>
         {!showWelcomeOverlay && (
           <motion.div
-            layout
             initial={{ opacity: 0, scale: 0.9, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.85, y: 20 }}
@@ -234,33 +233,32 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
             </AnimatePresence>
 
             <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
-              <Popover.Trigger asChild>
-                <motion.button
-                  layoutId="forge-mascot-shell"
-                  type="button"
-                  aria-label={t("mascot.interact_aria")}
-                  onClick={() => setPopoverOpen((v) => !v)}
-                  onMouseEnter={() => {
-                    if (useAppStore.getState().mascotMood === "peek") {
-                      setMascotMood("laughing");
-                    }
-                  }}
-                  onMouseLeave={() => {
-                    if (useAppStore.getState().mascotMood === "laughing") {
-                      setMascotMood("peek");
-                    }
-                  }}
-                  whileHover={{ scale: 1.05 }}
-                  whileTap={{ scale: 0.96 }}
-                  transition={spring}
-                  className="group relative flex cursor-pointer items-center justify-center rounded-2xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7A45]"
-                >
-                  <Forge
-                    mood={mascotMood}
-                    size={mascotMood === "peek" ? 56 : 76}
-                  />
-                </motion.button>
-              </Popover.Trigger>
+              <div
+                onMouseEnter={() => {
+                  if (useAppStore.getState().mascotMood === "peek") {
+                    setMascotMood("laughing");
+                  }
+                }}
+                onMouseLeave={() => {
+                  if (useAppStore.getState().mascotMood === "laughing") {
+                    setMascotMood("peek");
+                  }
+                }}
+                className="flex h-[76px] w-[76px] items-center justify-center"
+              >
+                <Popover.Trigger asChild>
+                  <motion.button
+                    type="button"
+                    aria-label={t("mascot.interact_aria")}
+                    onClick={() => setPopoverOpen((v) => !v)}
+                    whileTap={{ scale: 0.96 }}
+                    transition={{ duration: 0.2 }}
+                    className="group relative flex cursor-pointer items-center justify-center rounded-2xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7A45]"
+                  >
+                    <Forge mood={mascotMood} size={64} />
+                  </motion.button>
+                </Popover.Trigger>
+              </div>
 
               <Popover.Portal>
                 <Popover.Content

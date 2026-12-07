@@ -93,7 +93,7 @@ export interface OnboardingState {
 
 export interface ChatSummary {
   id: number;
-  project_id: number;
+  project_id: number | null;
   title: string;
   model: string | null;
   created_at: string;
@@ -196,14 +196,23 @@ export const api = {
       `/api/projects/${projectId}/files${qs}`
     );
   },
-  listChats: (project_id?: number) =>
+  listChats: (project_id?: number | null) =>
     apiFetch<ChatSummary[]>(
-      project_id !== undefined ? `/api/chats?project_id=${project_id}` : "/api/chats"
+      project_id === null
+        ? "/api/chats?general_only=true"
+        : project_id !== undefined
+          ? `/api/chats?project_id=${project_id}`
+          : "/api/chats"
     ),
-  createChat: (project_id?: number, title = "New Chat", model?: string) =>
+  createChat: (project_id?: number | null, title = "New Chat", model?: string) =>
     apiFetch<ChatSummary>("/api/chats", {
       method: "POST",
-      body: JSON.stringify({ project_id, title, model }),
+      body: JSON.stringify({
+        project_id: project_id ?? null,
+        general_chat: project_id === null,
+        title,
+        model,
+      }),
     }),
   updateChat: (chatId: number, patch: { model?: string; title?: string }) =>
     apiFetch<ChatSummary>(`/api/chats/${chatId}`, {

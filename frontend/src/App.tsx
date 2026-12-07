@@ -63,9 +63,9 @@ function ForgeAppShell() {
 
   const [forceWizard, setForceWizard] = useState(false);
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "appearance">("models");
+  const [settingsTab, setSettingsTab] = useState<"models" | "agent" | "appearance">("models");
 
-  const openSettings = (tab: "models" | "appearance" = "models") => {
+  const openSettings = (tab: "models" | "agent" | "appearance" = "models") => {
     setSettingsTab(tab);
     setModelSettingsOpen(true);
   };
@@ -108,6 +108,7 @@ function ForgeAppShell() {
           smartApproval: onboarding.smart_approval ?? true,
           theme: themeVal,
           fontSize: fontVal,
+          mascotEnabled: onboarding.mascot?.enabled ?? true,
           mascotSounds: Boolean(onboarding.mascot?.sounds),
         });
         setHardwareProfile(hardware);
@@ -215,13 +216,13 @@ function ForgeAppShell() {
         e.preventDefault();
         const st = useAppStore.getState();
         void api
-          .createChat(st.activeProject?.id, t("sidebar.untitled"), st.selectedModel || undefined)
+          .createChat(st.activeProject?.id ?? null, t("sidebar.untitled"), st.selectedModel || undefined)
           .then(async (created) => {
             setActiveChatId(created.id);
             setActiveChatModel(created.model);
             setPinnedFiles([]);
             clearMessages();
-            const list = await api.listChats(st.activeProject?.id);
+            const list = await api.listChats(st.activeProject?.id ?? null);
             setChats(list);
           })
           .catch(() => {});
@@ -285,14 +286,14 @@ function ForgeAppShell() {
         case "chat_meta":
           setActiveChatId(evt.chat_id);
           setActiveChatModel(evt.model);
-          if (typeof evt.has_git === "boolean") {
+          if (!evt.general_chat && typeof evt.has_git === "boolean") {
             setProjectHasGit(evt.has_git);
           }
           if (evt.tool_mode) {
             setActiveToolMode(evt.tool_mode);
           }
           void api
-            .listChats(useAppStore.getState().activeProject?.id)
+            .listChats(useAppStore.getState().activeProject?.id ?? null)
             .then((list) => setChats(list))
             .catch(() => {});
           break;
@@ -417,6 +418,10 @@ function ForgeAppShell() {
             open={modelSettingsOpen}
             initialTab={settingsTab}
             onClose={() => setModelSettingsOpen(false)}
+            onOpenSetup={() => {
+              setModelSettingsOpen(false);
+              setForceWizard(true);
+            }}
           />
           <CommandPalette
             onOpenSettings={openSettings}

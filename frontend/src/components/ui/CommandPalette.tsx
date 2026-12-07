@@ -22,7 +22,7 @@ import { fuzzyFilter } from "@/lib/fuzzy";
 import { useAppStore } from "@/store/appStore";
 
 interface CommandPaletteProps {
-  onOpenSettings: (tab?: "models" | "appearance") => void;
+  onOpenSettings: (tab?: "models" | "agent" | "appearance") => void;
   onOpenSetup: () => void;
 }
 
@@ -61,7 +61,7 @@ export function CommandPalette({ onOpenSettings, onOpenSetup }: CommandPalettePr
   }, [commandPaletteOpen]);
 
   const filteredChats = fuzzyFilter(chats, query, (c) => c.title, 8);
-  const filteredFiles = fuzzyFilter(projectFiles, query, (f) => f, 10);
+  const filteredFiles = activeProject ? fuzzyFilter(projectFiles, query, (f) => f, 10) : [];
 
   const closeAndRun = (fn: () => void | Promise<void>) => {
     setCommandPaletteOpen(false);
@@ -111,7 +111,7 @@ export function CommandPalette({ onOpenSettings, onOpenSetup }: CommandPalettePr
                   icon: Plus,
                   run: async () => {
                     const created = await api.createChat(
-                      activeProject?.id,
+                      activeProject?.id ?? null,
                       t("sidebar.untitled"),
                       selectedModel || undefined
                     );
@@ -119,7 +119,7 @@ export function CommandPalette({ onOpenSettings, onOpenSetup }: CommandPalettePr
                     setActiveChatModel(created.model);
                     setPinnedFiles([]);
                     clearMessages();
-                    const list = await api.listChats(activeProject?.id);
+                    const list = await api.listChats(activeProject?.id ?? null);
                     setChats(list);
                   },
                 },

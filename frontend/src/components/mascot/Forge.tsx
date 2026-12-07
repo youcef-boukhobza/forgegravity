@@ -60,11 +60,11 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
         : isConfused
           ? { rotate: 14, y: 0 }
           : isLaughing
-            ? { y: [0, -3, 0], rotate: [-2, 2, -2] }
+            ? { y: [0, -3, 0], rotate: [-1.5, 1.5, 0] }
             : isWaving
               ? { rotate: [-4, 0, -3, 0], y: [0, -3, 0] }
               : isPeek
-                ? { x: 16, y: 12 }
+                ? { x: 8, y: 6 }
                 : { y: [-2, 2, -2], rotate: 0 };
 
   const bodyTransition = isWorking
@@ -72,7 +72,7 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
     : isHappy
       ? { duration: 0.7, ease: "easeOut" as const }
       : isLaughing
-        ? { duration: 0.25, repeat: Infinity, ease: "easeInOut" as const }
+        ? { duration: 0.2, ease: "easeOut" as const }
         : isConfused
           ? spring
           : isPeek

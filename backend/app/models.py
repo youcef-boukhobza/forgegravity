@@ -26,7 +26,7 @@ class Chat(SQLModel, table=True):
     __tablename__ = "chats"
 
     id: Optional[int] = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="projects.id", index=True)
+    project_id: Optional[int] = Field(default=None, foreign_key="projects.id", index=True)
     title: str = "New Chat"
     model: Optional[str] = None
     compressed_backup: Optional[str] = None

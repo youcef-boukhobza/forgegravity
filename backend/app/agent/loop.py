@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.git_snapshots import create_git_snapshot, has_git_repo
-from app.agent.prompts import SYSTEM_PROMPT
+from app.agent.prompts import GENERAL_CHAT_SYSTEM_PROMPT, SYSTEM_PROMPT
 from app.agent.tools import (
     ToolExecutionError,
     create_file,
@@ -412,32 +412,41 @@ async def run_react_loop(
     turn_number: int = 1,
     supports_native_tools: bool = True,
     pinned_files: list[dict[str, str]] | None = None,
+    enable_tools: bool = True,
 ) -> list[dict[str, Any]]:
     """Run up to 20 ReAct iterations, streaming tokens, approvals, and tool calls over WebSocket.
 
-    Supports both native Ollama `tools` and text-based tool calling for non-native models.
+    Supports native Ollama `tools`, text-based tool calling, or tool-free General Chat mode.
     Returns the list of newly generated assistant/tool messages to persist.
     """
-    tool_mode, tool_spec = get_tools_for_model(model, supports_native_tools)
-    base_prompt = str(tool_spec) if tool_mode == "text_based" else SYSTEM_PROMPT
-    ollama_tools: list[dict[str, Any]] | None = (
-        tool_spec if (tool_mode == "native" and isinstance(tool_spec, list)) else None
-    )
+    if not enable_tools:
+        tool_mode = "general"
+        base_prompt = GENERAL_CHAT_SYSTEM_PROMPT
+        ollama_tools: list[dict[str, Any]] | None = None
+        pinned_section = ""
+        system_content = base_prompt
+    else:
+        tool_mode, tool_spec = get_tools_for_model(model, supports_native_tools)
+        base_prompt = str(tool_spec) if tool_mode == "text_based" else SYSTEM_PROMPT
+        ollama_tools = (
+            tool_spec if (tool_mode == "native" and isinstance(tool_spec, list)) else None
+        )
 
-    pinned_section = ""
-    if pinned_files:
-        blocks = [
-            f"### Pinned file: {pf['path']}\n```\n{pf['content']}\n```"
-            for pf in pinned_files
-            if pf.get("path")
-        ]
-        if blocks:
-            pinned_section = "\n\nPinned project files:\n" + "\n\n".join(blocks)
+        pinned_section = ""
+        if pinned_files:
+            blocks = [
+                f"### Pinned file: {pf['path']}\n```\n{pf['content']}\n```"
+                for pf in pinned_files
+                if pf.get("path")
+            ]
+            if blocks:
+                pinned_section = "\n\nPinned project files:\n" + "\n\n".join(blocks)
+        system_content = f"{base_prompt}\n\nProject root: {project_root.name}{pinned_section}"
 
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
-            "content": f"{base_prompt}\n\nProject root: {project_root.name}{pinned_section}",
+            "content": system_content,
         },
         *history,
         {"role": "user", "content": user_text},
@@ -531,13 +540,13 @@ async def run_react_loop(
                             flushed_text = True
                 else:
                     await emit({"type": "token", "chat_id": chat_id, "delta": delta})
-            if chunk_calls:
+            if chunk_calls and enable_tools:
                 collected_tool_calls.extend(chunk_calls)
 
         raw_assistant_content = "".join(assistant_text_parts)
         assistant_content = raw_assistant_content
 
-        if not collected_tool_calls and assistant_content:
+        if enable_tools and not collected_tool_calls and assistant_content:
             fallback_calls, invalid_parse = parse_fallback_tool_calls_with_status(assistant_content)
             if fallback_calls:
                 collected_tool_calls.extend(fallback_calls)

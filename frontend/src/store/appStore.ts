@@ -97,7 +97,7 @@ interface AppStoreState {
   commandPaletteOpen: boolean;
   shortcutsOpen: boolean;
   modelDropdownOpen: boolean;
-  activeToolMode: "native" | "text_based";
+  activeToolMode: "native" | "text_based" | "general";
   theme: ThemeMode;
   fontSize: FontSizeOption;
   mascotSounds: boolean;
@@ -136,6 +136,7 @@ interface AppStoreState {
     smartApproval?: boolean;
     theme?: ThemeMode;
     fontSize?: FontSizeOption;
+    mascotEnabled?: boolean;
     mascotSounds?: boolean;
   }) => void;
   setHardwareProfile: (hardware: HardwareProfile | null) => void;
@@ -150,7 +151,7 @@ interface AppStoreState {
   setCommandPaletteOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
   setModelDropdownOpen: (open: boolean) => void;
-  setActiveToolMode: (mode: "native" | "text_based") => void;
+  setActiveToolMode: (mode: "native" | "text_based" | "general") => void;
   setTheme: (theme: ThemeMode) => void;
   setFontSize: (size: FontSizeOption) => void;
   setMascotSounds: (sounds: boolean) => void;

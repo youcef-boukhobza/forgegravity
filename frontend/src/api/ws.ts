@@ -29,16 +29,17 @@ export type WsIncomingEvent =
   | { type: "git_warning"; chat_id: number; message: string }
   | { type: "mascot_state"; state: string }
   | { type: "error"; message: string }
-  | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" }
+  | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" | "general" }
   | {
       type: "chat_meta";
       chat_id: number;
       title: string;
       model: string | null;
       has_git?: boolean;
-      tool_mode?: "native" | "text_based";
+      general_chat?: boolean;
+      tool_mode?: "native" | "text_based" | "general";
     }
-  | { type: "project_switched"; project_id: number };
+  | { type: "project_switched"; project_id: number | null };
 
 export class ForgeWebSocket {
   private ws: WebSocket | null = null;

@@ -167,7 +167,7 @@ export function ChatSidebar() {
 
   const refreshChats = async () => {
     try {
-      const list = await api.listChats(activeProject?.id);
+      const list = await api.listChats(activeProject?.id ?? null);
       setChats(list);
     } catch {
       // ignore background refresh error
@@ -196,7 +196,7 @@ export function ChatSidebar() {
   const handleNewChat = async () => {
     try {
       const created = await api.createChat(
-        activeProject?.id,
+        activeProject?.id ?? null,
         t("sidebar.untitled"),
         selectedModel || undefined
       );

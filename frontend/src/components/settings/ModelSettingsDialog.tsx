@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { Cpu, Globe, Palette, ShieldCheck, Type, Volume2, X } from "lucide-react";
+import {
+  Cpu,
+  Globe,
+  Palette,
+  RefreshCw,
+  ShieldCheck,
+  Type,
+  Volume2,
+  Wrench,
+  X,
+  Zap,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, cancelAllRequests } from "@/api/client";
@@ -11,6 +22,7 @@ import { GlassButton } from "@/components/ui/GlassButton";
 import type { SupportedLanguage } from "@/i18n";
 import { scaleIn } from "@/lib/motion";
 import {
+  type ApprovalMode,
   type FontSizeOption,
   type ThemeMode,
   useAppStore,
@@ -18,8 +30,9 @@ import {
 
 interface ModelSettingsDialogProps {
   open: boolean;
-  initialTab?: "models" | "appearance";
+  initialTab?: "models" | "agent" | "appearance";
   onClose: () => void;
+  onOpenSetup?: () => void;
 }
 
 const LANGUAGES: Array<{ code: SupportedLanguage; labelKey: string }> = [
@@ -32,6 +45,7 @@ export function ModelSettingsDialog({
   open,
   initialTab = "models",
   onClose,
+  onOpenSetup,
 }: ModelSettingsDialogProps) {
   const { t, i18n } = useTranslation();
   const {
@@ -42,6 +56,8 @@ export function ModelSettingsDialog({
     theme,
     fontSize,
     mascotSounds,
+    approvalMode,
+    smartForgeEnabled,
     smartApproval,
     activeChatId,
     activeProject,
@@ -52,6 +68,8 @@ export function ModelSettingsDialog({
     setTheme,
     setFontSize,
     setMascotSounds,
+    setApprovalMode,
+    setSmartForgeEnabled,
     setSmartApproval,
     setActiveChatId,
     setActiveChatModel,
@@ -63,7 +81,7 @@ export function ModelSettingsDialog({
   } = useAppStore();
   const dialogRef = useRef<HTMLDialogElement>(null);
 
-  const [tab, setTab] = useState<"models" | "appearance">(initialTab);
+  const [tab, setTab] = useState<"models" | "agent" | "appearance">(initialTab);
   const [draftModel, setDraftModel] = useState(selectedModel);
   const [draftCtx, setDraftCtx] = useState(contextLength);
   const [saving, setSaving] = useState(false);
@@ -131,7 +149,28 @@ export function ModelSettingsDialog({
     setSmartApproval(next);
     try {
       await api.updateSettings({ smart_approval: next });
-      toast.success(t("settings.appearance_updated"));
+      toast.success(t("settings.agent_updated"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+    }
+  };
+
+  const handleSmartForgeToggle = async (next: boolean) => {
+    setSmartForgeEnabled(next);
+    try {
+      await api.updateSettings({ smart_forge_enabled: next });
+      toast.success(t("settings.agent_updated"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+    }
+  };
+
+  const handleApprovalModeChange = async (mode: ApprovalMode) => {
+    if (mode === approvalMode) return;
+    setApprovalMode(mode);
+    try {
+      await api.updateSettings({ approval_mode: mode });
+      toast.success(t("topbar.approval_updated", { mode: t(`topbar.approval_${mode}`) }));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
     }
@@ -185,19 +224,19 @@ export function ModelSettingsDialog({
       if (modelChanged && messages.length > 0) {
         clearMessages();
         const created = await api.createChat(
-          activeProject?.id,
+          activeProject?.id ?? null,
           t("sidebar.untitled"),
           draftModel
         );
         setActiveChatId(created.id);
         setActiveChatModel(created.model);
         setPinnedFiles([]);
-        const list = await api.listChats(activeProject?.id);
+        const list = await api.listChats(activeProject?.id ?? null);
         setChats(list);
       } else if (activeChatId && draftModel) {
         await api.updateChat(activeChatId, { model: draftModel });
         setActiveChatModel(draftModel);
-        const list = await api.listChats(activeProject?.id);
+        const list = await api.listChats(activeProject?.id ?? null);
         setChats(list);
         if (!modelChanged && !isStreaming) {
           const rows = await api.getChatMessages(activeChatId);
@@ -234,7 +273,13 @@ export function ModelSettingsDialog({
           <div className="mb-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FF7A45]/15 text-[#FF7A45]">
-                {tab === "appearance" ? <Palette className="h-4 w-4" /> : <Cpu className="h-4 w-4" />}
+                {tab === "appearance" ? (
+                  <Palette className="h-4 w-4" />
+                ) : tab === "agent" ? (
+                  <Wrench className="h-4 w-4" />
+                ) : (
+                  <Cpu className="h-4 w-4" />
+                )}
               </span>
               <div className="text-start">
                 <h1 id="model-settings-title" className="text-[18px] font-semibold text-white">
@@ -252,8 +297,8 @@ export function ModelSettingsDialog({
             </GlassButton>
           </div>
 
-          {/* Settings Tabs: Models & Language | Appearance */}
-          <div role="tablist" className="mb-5 flex gap-2 border-b border-white/10 pb-3">
+          {/* Settings Tabs: Models & Language | Agent & Tools | Appearance */}
+          <div role="tablist" className="mb-5 flex flex-wrap gap-2 border-b border-white/10 pb-3">
             <button
               type="button"
               role="tab"
@@ -267,6 +312,20 @@ export function ModelSettingsDialog({
             >
               <Cpu className="h-3.5 w-3.5" />
               <span>{t("settings.tab_models")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "agent"}
+              onClick={() => setTab("agent")}
+              className={`flex cursor-pointer items-center gap-2 rounded-xl px-3.5 py-2 text-[13px] font-medium transition ${
+                tab === "agent"
+                  ? "bg-[#FF7A45] text-[#08090F] shadow-[0_0_12px_rgba(255,122,69,0.4)]"
+                  : "border border-white/10 bg-white/[0.04] text-[#D1D5DB] hover:bg-white/[0.08]"
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              <span>{t("settings.tab_agent")}</span>
             </button>
             <button
               type="button"
@@ -337,6 +396,125 @@ export function ModelSettingsDialog({
                 </GlassButton>
               </div>
             </>
+          ) : tab === "agent" ? (
+            <div className="space-y-4">
+              {/* Approval Mode selector with descriptions */}
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+                <div className="mb-3 flex items-center gap-2 text-[13px] font-medium text-[#E8EAED]">
+                  <ShieldCheck className="h-4 w-4 text-[#FF9E6E]" />
+                  <span>{t("settings.approval_mode_title")}</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        mode: "ask" as ApprovalMode,
+                        labelKey: "topbar.approval_ask",
+                        descKey: "topbar.approval_ask_tooltip",
+                      },
+                      {
+                        mode: "auto" as ApprovalMode,
+                        labelKey: "topbar.approval_auto",
+                        descKey: "topbar.approval_auto_tooltip",
+                      },
+                      {
+                        mode: "yolo" as ApprovalMode,
+                        labelKey: "topbar.approval_yolo",
+                        descKey: "topbar.approval_yolo_tooltip",
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = approvalMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => void handleApprovalModeChange(opt.mode)}
+                        className={`flex cursor-pointer flex-col items-start rounded-xl border p-3 text-start transition ${
+                          active
+                            ? opt.mode === "yolo"
+                              ? "border-[#F87171]/60 bg-[#F87171]/15 text-white"
+                              : "border-[#FF7A45]/70 bg-[#FF7A45]/15 text-white shadow-[0_0_12px_rgba(255,122,69,0.25)]"
+                            : "border-white/10 bg-white/[0.03] text-[#D1D5DB] hover:bg-white/[0.06]"
+                        }`}
+                      >
+                        <span className="text-[13px] font-semibold">{t(opt.labelKey)}</span>
+                        <span className="mt-1 text-[11px] leading-snug text-[#9CA3AF]">
+                          {t(opt.descKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Smart Forge toggle */}
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 select-none">
+                <div className="flex items-start gap-2.5">
+                  <Zap className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9E6E]" />
+                  <div>
+                    <p className="text-[13px] font-medium text-[#E8EAED]">
+                      {t("settings.smart_forge_label")}
+                    </p>
+                    <p className="text-[11.5px] text-[#9CA3AF]">
+                      {t("settings.smart_forge_desc")}
+                    </p>
+                  </div>
+                </div>
+                <span className="relative inline-flex h-5 w-9 shrink-0 items-center">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={smartForgeEnabled}
+                    onChange={(e) => void handleSmartForgeToggle(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/15 transition peer-checked:bg-[#FF7A45]" />
+                  <span className="absolute start-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4 rtl:peer-checked:-translate-x-4" />
+                </span>
+              </label>
+
+              {/* Smart Approval toggle */}
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 select-none">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9E6E]" />
+                  <div>
+                    <p className="text-[13px] font-medium text-[#E8EAED]">
+                      {t("settings.smart_approval_label")}
+                    </p>
+                    <p className="text-[11.5px] text-[#9CA3AF]">
+                      {t("settings.smart_approval_desc")}
+                    </p>
+                  </div>
+                </div>
+                <span className="relative inline-flex h-5 w-9 shrink-0 items-center">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={smartApproval}
+                    onChange={(e) => void handleSmartApprovalToggle(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/15 transition peer-checked:bg-[#FF7A45]" />
+                  <span className="absolute start-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4 rtl:peer-checked:-translate-x-4" />
+                </span>
+              </label>
+
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+                {onOpenSetup ? (
+                  <GlassButton variant="ghost" size="sm" onClick={onOpenSetup}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{t("settings.rerun_setup")}</span>
+                  </GlassButton>
+                ) : (
+                  <span />
+                )}
+                <GlassButton variant="primary" onClick={() => void handleCloseAndReload()}>
+                  {t("common.close")}
+                </GlassButton>
+              </div>
+            </div>
           ) : (
             <div className="space-y-4">
               {/* Theme selector */}
@@ -386,32 +564,6 @@ export function ModelSettingsDialog({
                   ))}
                 </div>
               </div>
-
-              {/* Smart Approval toggle */}
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 select-none">
-                <div className="flex items-start gap-2.5">
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9E6E]" />
-                  <div>
-                    <p className="text-[13px] font-medium text-[#E8EAED]">
-                      {t("settings.smart_approval_label")}
-                    </p>
-                    <p className="text-[11.5px] text-[#9CA3AF]">
-                      {t("settings.smart_approval_desc")}
-                    </p>
-                  </div>
-                </div>
-                <span className="relative inline-flex h-5 w-9 shrink-0 items-center">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={smartApproval}
-                    onChange={(e) => void handleSmartApprovalToggle(e.target.checked)}
-                    className="peer sr-only"
-                  />
-                  <span className="h-5 w-9 rounded-full bg-white/15 transition peer-checked:bg-[#FF7A45]" />
-                  <span className="absolute start-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4 rtl:peer-checked:-translate-x-4" />
-                </span>
-              </label>
 
               {/* Mascot Sounds toggle */}
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 select-none">

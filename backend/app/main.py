@@ -68,31 +68,54 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             await emit({"type": "error", "message": "Message text cannot be empty."})
             return
 
+        general_chat = bool(data.get("general_chat", False))
+
         with Session(get_engine()) as session:
             chat = session.get(Chat, chat_id) if chat_id else None
+            project: Project | None = None
             if chat is None:
-                project = session.exec(select(Project).order_by(Project.last_opened.desc())).first()
-                if project is None or project.id is None:
-                    await emit({"type": "error", "message": "No active project open."})
-                    return
-                chosen_model = requested_model or get_setting(session, "selected_model", "")
-                chat = Chat(
-                    project_id=project.id,
-                    title=text[:40],
-                    model=chosen_model or None,
-                )
-                session.add(chat)
-                session.commit()
-                session.refresh(chat)
-                chat_id = chat.id or 0
+                if general_chat:
+                    chosen_model = requested_model or get_setting(session, "selected_model", "")
+                    chat = Chat(
+                        project_id=None,
+                        title=text[:40],
+                        model=chosen_model or None,
+                    )
+                    session.add(chat)
+                    session.commit()
+                    session.refresh(chat)
+                    chat_id = chat.id or 0
+                else:
+                    req_project_id = data.get("project_id")
+                    project = (
+                        session.get(Project, int(req_project_id))
+                        if req_project_id
+                        else session.exec(select(Project).order_by(Project.last_opened.desc())).first()
+                    )
+                    if project is None or project.id is None:
+                        await emit({"type": "error", "message": "No active project open."})
+                        return
+                    chosen_model = requested_model or get_setting(session, "selected_model", "")
+                    chat = Chat(
+                        project_id=project.id,
+                        title=text[:40],
+                        model=chosen_model or None,
+                    )
+                    session.add(chat)
+                    session.commit()
+                    session.refresh(chat)
+                    chat_id = chat.id or 0
             else:
-                project = session.get(Project, chat.project_id)
+                if chat.project_id is None:
+                    general_chat = True
+                else:
+                    project = session.get(Project, chat.project_id)
                 if not chat.title or chat.title == "New Chat":
                     chat.title = text[:40]
                 if requested_model and requested_model != chat.model:
                     chat.model = requested_model
 
-            if project is None:
+            if not general_chat and project is None:
                 await emit({"type": "error", "message": "Project not found."})
                 return
 
@@ -116,9 +139,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 bool(cached_model.supports_tools) if cached_model is not None else None
             )
 
-            project_root = Path(project.path)
+            project_root = Path(project.path) if project is not None else Path.cwd()
 
-            mentioned_raw = data.get("mentioned_files") or []
+            mentioned_raw = [] if general_chat else (data.get("mentioned_files") or [])
             if isinstance(mentioned_raw, list):
                 for raw_path in mentioned_raw:
                     rel_str = str(raw_path or "").strip()
@@ -158,23 +181,24 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             chat_title = chat.title
             session.commit()
 
-            pinned_rows = session.exec(
-                select(ChatFile).where(ChatFile.chat_id == chat_id, ChatFile.pinned == True)  # noqa: E712
-            ).all()
             pinned_files: list[dict[str, str]] = []
-            for pf in pinned_rows:
-                try:
-                    p_target = resolve_project_path(project_root, pf.path)
-                    if p_target.exists() and p_target.is_file():
-                        raw_bytes = p_target.read_bytes()[: app_settings.max_pinned_file_bytes]
-                        pinned_files.append(
-                            {
-                                "path": pf.path,
-                                "content": raw_bytes.decode("utf-8", errors="replace"),
-                            }
-                        )
-                except Exception:
-                    continue
+            if not general_chat:
+                pinned_rows = session.exec(
+                    select(ChatFile).where(ChatFile.chat_id == chat_id, ChatFile.pinned == True)  # noqa: E712
+                ).all()
+                for pf in pinned_rows:
+                    try:
+                        p_target = resolve_project_path(project_root, pf.path)
+                        if p_target.exists() and p_target.is_file():
+                            raw_bytes = p_target.read_bytes()[: app_settings.max_pinned_file_bytes]
+                            pinned_files.append(
+                                {
+                                    "path": pf.path,
+                                    "content": raw_bytes.decode("utf-8", errors="replace"),
+                                }
+                            )
+                    except Exception:
+                        continue
 
         client = OllamaClient(host=ollama_url)
         if cached_supports_tools is None:
@@ -185,7 +209,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         else:
             supports_native_tools = cached_supports_tools
 
-        tool_mode = "native" if supports_native_tools else "text_based"
+        tool_mode = "general" if general_chat else ("native" if supports_native_tools else "text_based")
 
         # Update user message tool_mode record
         with Session(get_engine()) as mode_session:
@@ -204,7 +228,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 "chat_id": chat_id,
                 "title": chat_title,
                 "model": model,
-                "has_git": has_git_repo(project_root),
+                "has_git": False if general_chat else has_git_repo(project_root),
+                "general_chat": general_chat,
                 "tool_mode": tool_mode,
             }
         )
@@ -247,6 +272,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     turn_number=turn_number,
                     supports_native_tools=supports_native_tools,
                     pinned_files=pinned_files,
+                    enable_tools=not general_chat,
                 )
                 with Session(get_engine()) as save_session:
                     for msg in generated:
@@ -314,12 +340,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     task.cancel()
             elif msg_type == "switch_project":
                 pid = int(raw.get("project_id") or 0)
-                with Session(get_engine()) as session:
-                    proj = session.get(Project, pid)
-                    if proj:
-                        proj.last_opened = utc_now()
-                        session.commit()
-                        await emit({"type": "project_switched", "project_id": pid})
+                if pid == 0:
+                    await emit({"type": "project_switched", "project_id": None})
+                else:
+                    with Session(get_engine()) as session:
+                        proj = session.get(Project, pid)
+                        if proj:
+                            proj.last_opened = utc_now()
+                            session.commit()
+                            await emit({"type": "project_switched", "project_id": pid})
             else:
                 await emit({"type": "error", "message": f"Unknown event type: {msg_type!r}"})
     except WebSocketDisconnect:

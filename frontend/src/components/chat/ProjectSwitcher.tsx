@@ -9,11 +9,12 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  MessageSquare,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api, type ProjectInfo } from "@/api/client";
+import { api, cancelAllRequests, type ProjectInfo } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
@@ -23,6 +24,8 @@ export function ProjectSwitcher() {
   const { t } = useTranslation();
   const {
     activeProject,
+    activeChatId,
+    isStreaming,
     projects,
     openProjectModalOpen,
     pendingGitInitProject,
@@ -33,6 +36,7 @@ export function ProjectSwitcher() {
     setActiveChatModel,
     setProjectFiles,
     setPinnedFiles,
+    setIsStreaming,
     clearMessages,
     setOpenProjectModalOpen,
     setPendingGitInitProject,
@@ -71,6 +75,29 @@ export function ProjectSwitcher() {
       dialog.close();
     }
   }, [pendingGitInitProject]);
+
+  const activateGeneralChat = async () => {
+    setMenuOpen(false);
+    if (isStreaming || activeChatId) {
+      forgeWs.send({ type: "cancel", chat_id: activeChatId ?? 0 });
+    }
+    cancelAllRequests();
+    setIsStreaming(false);
+    setActiveProject(null);
+    setActiveChatId(null);
+    setActiveChatModel(null);
+    setProjectFiles([]);
+    setPinnedFiles([]);
+    clearMessages();
+    forgeWs.send({ type: "switch_project", project_id: 0 });
+    try {
+      const chatList = await api.listChats(null);
+      setChats(chatList);
+    } catch {
+      setChats([]);
+    }
+    toast.success(t("projects.switched_general_toast"));
+  };
 
   const activateProject = async (proj: ProjectInfo, checkGitPrompt = false) => {
     const id = proj.project_id ?? proj.id;
@@ -180,70 +207,106 @@ export function ProjectSwitcher() {
 
   return (
     <>
-      <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            title={activeProject?.path ?? t("projects.switch_project")}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[12.5px] text-[#D1D5DB] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08]"
-          >
-            <Folder className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
-            <span className="max-w-[140px] truncate font-mono">
-              {activeProject?.name ?? t("chat.workspace_fallback")}
-            </span>
-            <ChevronDown className="h-3.5 w-3.5 text-[#9CA3AF]" />
-          </button>
-        </Popover.Trigger>
-
-        <Popover.Portal>
-          <Popover.Content
-            side="bottom"
-            align="start"
-            sideOffset={8}
-            className="glass-elevated z-50 w-72 p-1.5 !rounded-2xl shadow-2xl outline-none"
-          >
+      <div className="inline-flex min-w-0 items-center gap-1">
+        <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          <Popover.Trigger asChild>
             <button
               type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                setOpenProjectModalOpen(true);
-              }}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[#FF7A45]/15 px-3 py-2 text-start text-[12.5px] font-medium text-[#FFB088] transition hover:bg-[#FF7A45]/25"
+              title={activeProject?.path ?? t("projects.general_chat")}
+              className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[12.5px] text-[#D1D5DB] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08]"
             >
-              <FolderPlus className="h-4 w-4 shrink-0" />
-              <span>{t("projects.open_project")}</span>
+              {activeProject ? (
+                <Folder className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
+              )}
+              <span className="max-w-[140px] truncate font-mono">
+                {activeProject ? activeProject.name : t("projects.general_chat_short")}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
             </button>
+          </Popover.Trigger>
 
-            <div className="mt-2 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
-              {t("projects.recent_projects")}
-            </div>
+          <Popover.Portal>
+            <Popover.Content
+              side="bottom"
+              align="start"
+              sideOffset={8}
+              className="glass-elevated z-50 w-72 p-1.5 !rounded-2xl shadow-2xl outline-none"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setOpenProjectModalOpen(true);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[#FF7A45]/15 px-3 py-2 text-start text-[12.5px] font-medium text-[#FFB088] transition hover:bg-[#FF7A45]/25"
+              >
+                <FolderPlus className="h-4 w-4 shrink-0" />
+                <span>{t("projects.open_project")}</span>
+              </button>
 
-            <div className="max-h-60 space-y-0.5 overflow-y-auto">
-              {projects.map((proj) => {
-                const isActive = activeProject?.id === proj.id;
-                return (
-                  <button
-                    key={proj.id}
-                    type="button"
-                    onClick={() => void handleSelectProject(proj)}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] transition ${
-                      isActive ? "bg-white/[0.09] text-white" : "text-[#D1D5DB] hover:bg-white/[0.06]"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-mono font-medium">{proj.name}</p>
-                      <p dir="ltr" className="truncate text-[11px] text-[#9CA3AF]">
-                        {proj.path}
-                      </p>
-                    </div>
-                    {isActive && <Check className="h-4 w-4 shrink-0 text-[#FF7A45]" />}
-                  </button>
-                );
-              })}
-            </div>
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
+              <button
+                type="button"
+                data-testid="general-chat-option"
+                onClick={() => void activateGeneralChat()}
+                className={`mt-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-start text-[12.5px] transition ${
+                  activeProject === null
+                    ? "bg-white/[0.09] text-white"
+                    : "text-[#D1D5DB] hover:bg-white/[0.06]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <MessageSquare className="h-4 w-4 shrink-0 text-[#FF9E6E]" />
+                  <span className="truncate">{t("projects.general_chat")}</span>
+                </span>
+                {activeProject === null && <Check className="h-4 w-4 shrink-0 text-[#FF7A45]" />}
+              </button>
+
+              <div className="mt-2 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                {t("projects.recent_projects")}
+              </div>
+
+              <div className="max-h-60 space-y-0.5 overflow-y-auto">
+                {projects.map((proj) => {
+                  const isActive = activeProject?.id === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => void handleSelectProject(proj)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] transition ${
+                        isActive ? "bg-white/[0.09] text-white" : "text-[#D1D5DB] hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-mono font-medium">{proj.name}</p>
+                        <p dir="ltr" className="truncate text-[11px] text-[#9CA3AF]">
+                          {proj.path}
+                        </p>
+                      </div>
+                      {isActive && <Check className="h-4 w-4 shrink-0 text-[#FF7A45]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+
+        {activeProject !== null && (
+          <button
+            type="button"
+            data-testid="close-project-button"
+            aria-label={t("projects.close_project")}
+            title={t("projects.close_project")}
+            onClick={() => void activateGeneralChat()}
+            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-[#9CA3AF] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08] hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
 
       {/* Open Project Native Modal */}
       <dialog
