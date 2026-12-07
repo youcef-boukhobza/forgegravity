@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Check, CheckCircle2, Copy, Flame, RotateCcw, User } from "lucide-react";
+import { AlertTriangle, Brain, Check, CheckCircle2, Copy, Flame, RotateCcw, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
@@ -112,6 +112,21 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     }
   };
 
+  if (message.role === "system") {
+    return (
+      <motion.div
+        {...fadeUp}
+        data-testid="smart-forge-system-message"
+        className="flex items-center gap-2 rounded-xl border border-[#FF7A45]/25 bg-[#FF7A45]/8 px-3.5 py-2 text-[12.5px] text-[#FFD7C4]"
+      >
+        <Brain className="h-4 w-4 shrink-0 text-[#FF7A45]" />
+        <span dir="auto" className="min-w-0 break-words">
+          {message.content}
+        </span>
+      </motion.div>
+    );
+  }
+
   if (message.role === "user") {
     return (
       <motion.div {...fadeUp} className="flex justify-end">
@@ -143,8 +158,21 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         )}
 
         {(message.content || message.isStreaming) && (
-          <div className="glass-surface !rounded-2xl px-4 py-3">
-            <RichContent text={message.content} isStreaming={message.isStreaming} />
+          <div
+            className={`glass-surface !rounded-2xl px-4 py-3 ${
+              message.isError ? "border-[#F87171]/40 bg-[#F87171]/10" : ""
+            }`}
+          >
+            {message.isError ? (
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
+                <div className="min-w-0 flex-1">
+                  <RichContent text={message.content} isStreaming={message.isStreaming} />
+                </div>
+              </div>
+            ) : (
+              <RichContent text={message.content} isStreaming={message.isStreaming} />
+            )}
           </div>
         )}
 

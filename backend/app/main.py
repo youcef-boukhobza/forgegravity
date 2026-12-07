@@ -109,7 +109,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             ollama_url = get_setting(session, "ollama_url", "http://localhost:11434")
             context_length = int(get_setting(session, "context_length", "32768"))
-            approval_mode = get_setting(session, "approval_mode", "ask")
+            approval_mode = get_setting(session, "approval_mode", "auto")
+            smart_approval = get_setting(session, "smart_approval", "true") == "true"
             cached_model = session.get(ModelCache, model)
             cached_supports_tools: bool | None = (
                 bool(cached_model.supports_tools) if cached_model is not None else None
@@ -241,6 +242,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     emit=emit,
                     cancel_event=cancel_event,
                     approval_mode=approval_mode,
+                    smart_approval=smart_approval,
                     request_approval=request_approval,
                     turn_number=turn_number,
                     supports_native_tools=supports_native_tools,

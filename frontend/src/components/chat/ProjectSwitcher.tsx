@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { motion } from "framer-motion";
-import { Check, ChevronDown, Folder, FolderOpen, FolderPlus, GitBranch, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ClipboardPaste,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, type ProjectInfo } from "@/api/client";
@@ -134,11 +143,23 @@ export function ProjectSwitcher() {
     const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || "";
     const topFolder = rel.split("/")[0] || file.name;
     setPickedFolderHint(topFolder);
-    // In desktop/Electron/Tauri environments a full path property may exist; otherwise keep folder hint visible
     const maybeNativePath = (file as File & { path?: string }).path;
     if (maybeNativePath) {
       const idx = maybeNativePath.lastIndexOf(topFolder);
       setPathInput(idx >= 0 ? maybeNativePath.slice(0, idx + topFolder.length) : maybeNativePath);
+    }
+  };
+
+  const handlePastePath = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip && clip.trim()) {
+        setPathInput(clip.trim());
+      } else {
+        toast.info(t("projects.paste_failed"));
+      }
+    } catch {
+      toast.info(t("projects.paste_failed"));
     }
   };
 
@@ -263,17 +284,29 @@ export function ProjectSwitcher() {
             </div>
 
             <div className="mt-4 space-y-2.5">
-              <input
-                type="text"
-                dir="ltr"
-                value={pathInput}
-                onChange={(e) => setPathInput(e.target.value)}
-                placeholder={t("projects.path_placeholder")}
-                autoFocus
-                className="h-10 w-full rounded-xl border border-white/15 bg-white/[0.04] px-3 font-mono text-[12.5px] text-white outline-none focus:border-[#FF7A45]"
-              />
-
               <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={pathInput}
+                  onChange={(e) => setPathInput(e.target.value)}
+                  placeholder={t("projects.path_placeholder")}
+                  autoFocus
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-white/15 bg-white/[0.04] px-3 font-mono text-[12.5px] text-white outline-none focus:border-[#FF7A45]"
+                />
+                <GlassButton
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  onClick={() => void handlePastePath()}
+                  title={t("projects.paste_path")}
+                >
+                  <ClipboardPaste className="h-4 w-4 text-[#FF9E6E]" />
+                  <span>{t("projects.paste_path")}</span>
+                </GlassButton>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={folderPickerRef}
                   type="file"
@@ -289,7 +322,7 @@ export function ProjectSwitcher() {
                   size="sm"
                   onClick={() => folderPickerRef.current?.click()}
                 >
-                  <Folder className="h-3.5 w-3.5 text-[#FF9E6E]" />
+                  <Folder className="h-4 w-4 text-[#FF9E6E]" />
                   <span>{t("projects.browse_folder")}</span>
                 </GlassButton>
                 {pickedFolderHint && (
@@ -298,6 +331,10 @@ export function ProjectSwitcher() {
                   </span>
                 )}
               </div>
+
+              <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11.5px] text-[#9CA3AF]">
+                {t("projects.tauri_note")}
+              </p>
             </div>
 
             <div className="mt-5 flex justify-end gap-2">

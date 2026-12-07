@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowRight,
   CheckCircle2,
+  Flame,
   Globe,
   RefreshCw,
   XCircle,
@@ -311,6 +312,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                   disabled={!chosenModel || submitting}
                   onClick={() => void handleFinishSetup()}
                 >
+                  <Flame className="h-4 w-4" />
                   <span>{submitting ? t("common.saving") : t("onboarding.finish_setup")}</span>
                 </GlassButton>
               </div>

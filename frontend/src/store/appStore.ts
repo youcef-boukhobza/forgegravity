@@ -72,10 +72,11 @@ export interface ToolCallEntry {
 
 export interface ChatMessageItem {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   content: string;
   toolCalls?: ToolCallEntry[];
   isStreaming?: boolean;
+  isError?: boolean;
   snapshotSha?: string | null;
   snapshotUndone?: boolean;
 }
@@ -107,6 +108,7 @@ interface AppStoreState {
   language: SupportedLanguage;
   smartForgeEnabled: boolean;
   approvalMode: ApprovalMode;
+  smartApproval: boolean;
   activeCommandApproval: CommandApprovalEntry | null;
   gitWarningVisible: boolean;
   sidebarOpen: boolean;
@@ -131,6 +133,7 @@ interface AppStoreState {
     language?: SupportedLanguage;
     smartForgeEnabled?: boolean;
     approvalMode?: ApprovalMode;
+    smartApproval?: boolean;
     theme?: ThemeMode;
     fontSize?: FontSizeOption;
     mascotSounds?: boolean;
@@ -160,6 +163,7 @@ interface AppStoreState {
   setLanguage: (language: SupportedLanguage) => void;
   setSmartForgeEnabled: (enabled: boolean) => void;
   setApprovalMode: (mode: ApprovalMode) => void;
+  setSmartApproval: (enabled: boolean) => void;
   setActiveCommandApproval: (entry: CommandApprovalEntry | null) => void;
   setSidebarOpen: (open: boolean) => void;
   setMessages: (messages: ChatMessageItem[]) => void;
@@ -167,6 +171,7 @@ interface AppStoreState {
   setIsStreaming: (streaming: boolean) => void;
 
   addUserMessage: (text: string) => void;
+  addSystemMessage: (text: string) => void;
   startAssistantMessage: () => void;
   appendToken: (delta: string) => void;
   addToolCall: (call: { callId: string; name: string; args: Record<string, unknown> }) => void;
@@ -241,7 +246,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     availableModels: [],
     language: langRaw,
     smartForgeEnabled: smartForgeInitial,
-    approvalMode: "ask",
+    approvalMode: "auto",
+    smartApproval: true,
     activeCommandApproval: null,
     gitWarningVisible: false,
     sidebarOpen: true,
@@ -316,6 +322,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set({ smartForgeEnabled });
     },
     setApprovalMode: (approvalMode) => set({ approvalMode }),
+    setSmartApproval: (smartApproval) => set({ smartApproval }),
     setActiveCommandApproval: (activeCommandApproval) => set({ activeCommandApproval }),
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
     setMessages: (messages) => set({ messages, isStreaming: false }),
@@ -327,6 +334,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         messages: [
           ...s.messages,
           { id: `u_${Date.now()}_${Math.random()}`, role: "user", content: text },
+        ],
+      })),
+
+    addSystemMessage: (text) =>
+      set((s) => ({
+        messages: [
+          ...s.messages,
+          { id: `sys_${Date.now()}_${Math.random()}`, role: "system", content: text },
         ],
       })),
 
@@ -500,15 +515,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         if (last && last.role === "assistant" && last.isStreaming) {
           next[next.length - 1] = {
             ...last,
-            content: last.content ? `${last.content}\n\n⚠️ ${message}` : `⚠️ ${message}`,
+            content: last.content ? `${last.content}\n\n${message}` : message,
             isStreaming: false,
+            isError: true,
           };
         } else {
           next.push({
             id: `err_${Date.now()}`,
             role: "assistant",
-            content: `⚠️ ${message}`,
+            content: message,
             isStreaming: false,
+            isError: true,
           });
         }
         return { isStreaming: false, messages: next };

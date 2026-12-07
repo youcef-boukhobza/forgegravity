@@ -91,17 +91,17 @@ def classify_model(
     budget = (hardware.vram_free_gb if has_gpu else hardware.ram_free_gb) or hardware.ram_free_gb
 
     if budget <= 0:
-        return ("too_big", "❌ قد لا يعمل — الذاكرة المتاحة غير كافية")
+        return ("too_big", "الذاكرة المتاحة غير كافية")
 
     if required <= budget * 0.85:
         if has_gpu:
-            return ("perfect", "✅ مثالي لجهازك — يعمل 100% على GPU")
-        return ("perfect", "✅ مناسب لذاكرة النظام (يعمل على CPU — أبطأ من GPU)")
+            return ("perfect", "مثالي لجهازك — يعمل 100% على GPU")
+        return ("perfect", "مناسب لذاكرة النظام (يعمل على CPU — أبطأ من GPU)")
     if required <= budget:
-        return ("tight", "⚠️ يعمل، لكن قد يكون بطيئًا قليلًا (قريب من الحد)")
+        return ("tight", "يعمل، لكن قد يكون بطيئًا قليلًا (قريب من الحد)")
     if required <= budget * 2.5:
-        return ("cpu_offload", "🐌 سيعمل لكن جزء منه على CPU — أبطأ بكثير")
-    return ("too_big", "❌ قد لا يعمل — يتجاوز ذاكرة جهازك")
+        return ("cpu_offload", "سيعمل لكن جزء منه على CPU — أبطأ بكثير")
+    return ("too_big", "قد لا يعمل — يتجاوز ذاكرة جهازك")
 
 
 def suggest_context(
@@ -159,7 +159,7 @@ def recommend_models(
         tool_mode = "native" if m.supports_tools else "text_based"
         if not m.supports_tools:
             fit_class = "no_tools"
-            fit_reason = "⚡ يعمل عبر الأدوات النصية (Text-Based)"
+            fit_reason = "يعمل عبر الأدوات النصية (Text-Based)"
             is_rec = False
         else:
             fit_class, fit_reason = vram_fit, vram_reason

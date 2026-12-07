@@ -14,11 +14,13 @@ from app.agent.git_snapshots import create_git_snapshot, has_git_repo
 from app.agent.prompts import SYSTEM_PROMPT
 from app.agent.tools import (
     ToolExecutionError,
+    create_file,
     edit_file,
     execute_read_only_tool,
     get_tools_for_model,
     preview_edit_file_details,
     run_command,
+    write_file,
 )
 from app.config import settings
 from app.ollama_client import OllamaClient
@@ -55,6 +57,13 @@ _CODING_KEYWORDS = (
     "تطوير",
     "تصحيح",
 )
+
+
+class SmartRouteResult(dict):
+    """Dictionary `{"model": ..., "reason": ..., "tool_mode": ...}` preserving tuple unpack."""
+
+    def __iter__(self):
+        return iter((self.get("model"), self.get("reason")))
 
 
 def smart_route_with_mode(
@@ -132,13 +141,109 @@ def smart_route_with_mode(
 def smart_route(
     user_text: str,
     models: list[OllamaModelInfo | RecommendedModel | dict[str, Any]],
-) -> tuple[str | None, str]:
-    """Select the optimal model based on prompt intent (coding vs general)."""
-    model, reason, _mode = smart_route_with_mode(user_text, models)
-    return model, reason
+) -> SmartRouteResult:
+    """Select the optimal model and return `{"model": ..., "reason": ..., "tool_mode": ...}`."""
+    model, reason, tool_mode = smart_route_with_mode(user_text, models)
+    return SmartRouteResult(model=model, reason=reason, tool_mode=tool_mode)
 
 
-_KNOWN_TOOL_NAMES = {"list_dir", "read_file", "search_files", "edit_file", "run_command"}
+_KNOWN_TOOL_NAMES = {
+    "list_dir",
+    "read_file",
+    "search_files",
+    "edit_file",
+    "create_file",
+    "write_file",
+    "run_command",
+}
+
+_SAFE_COMMAND_PREFIXES = (
+    "ls",
+    "dir",
+    "pwd",
+    "pytest",
+    "python -m pytest",
+    "git status",
+    "git diff",
+    "git log",
+    "cat",
+    "head",
+    "tail",
+    "npm test",
+    "npm run build",
+    "echo",
+)
+
+_DANGEROUS_COMMAND_PATTERNS = (
+    re.compile(r"(^|\s|[;&|])(rm|del|rmdir|remove-item)\b", re.IGNORECASE),
+    re.compile(r"git\s+reset\s+--hard\b", re.IGNORECASE),
+    re.compile(r"git\s+push\s+.*(--force\b|-f\b)", re.IGNORECASE),
+    re.compile(r"(^|\s)(chmod|chown|kill|stop-process)\b", re.IGNORECASE),
+)
+
+
+def count_diff_changed_lines(diff_text: str) -> int:
+    """Count added/removed content lines inside a unified diff."""
+    count = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith(("+++", "---", "@@")):
+            continue
+        if line.startswith(("+", "-")):
+            count += 1
+    return count
+
+
+def is_dangerous_command(cmd: str) -> bool:
+    """Return True if a command matches destructive command patterns."""
+    normalized = " ".join((cmd or "").strip().split())
+    return any(p.search(normalized) for p in _DANGEROUS_COMMAND_PATTERNS)
+
+
+def is_safe_command(cmd: str) -> bool:
+    """Return True if a command is a simple read-only/test command without shell chaining."""
+    normalized = " ".join((cmd or "").strip().split())
+    if not normalized or is_dangerous_command(normalized):
+        return False
+    if any(tok in normalized for tok in ("&&", "||", ";", "|", ">", "<", "`", "$(")):
+        return False
+    lower = normalized.lower()
+    for prefix in _SAFE_COMMAND_PREFIXES:
+        if lower == prefix or lower.startswith(prefix + " "):
+            return True
+    return False
+
+
+def should_request_approval(
+    tool_name: str,
+    approval_mode: str,
+    smart_approval: bool = True,
+    *,
+    diff_lines: int = 0,
+    cmd: str = "",
+) -> bool:
+    """Decide whether a tool invocation should pause for user confirmation."""
+    mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "auto"
+    if mode == "yolo":
+        return False
+
+    if tool_name in ("create_file", "write_file"):
+        return True
+
+    if tool_name == "edit_file":
+        if smart_approval:
+            return diff_lines >= 30
+        return mode == "ask"
+
+    if tool_name == "run_command":
+        if smart_approval:
+            if is_dangerous_command(cmd):
+                return True
+            if is_safe_command(cmd):
+                return False
+            return True
+        return mode in ("ask", "auto")
+
+    return False
 
 
 def _normalize_tool_dict(obj: Any) -> dict[str, Any] | None:
@@ -302,6 +407,7 @@ async def run_react_loop(
     emit: EmitFn,
     cancel_event: asyncio.Event | None = None,
     approval_mode: str = "ask",
+    smart_approval: bool = False,
     request_approval: ApprovalFn | None = None,
     turn_number: int = 1,
     supports_native_tools: bool = True,
@@ -516,8 +622,17 @@ async def run_react_loop(
                     preview = await asyncio.to_thread(
                         preview_edit_file_details, project_root, path, old_text, new_text
                     )
+                    diff_lines_count = count_diff_changed_lines(preview["diff"])
                     edited_content: str | None = None
-                    if mode == "ask" and request_approval is not None:
+                    if (
+                        should_request_approval(
+                            "edit_file",
+                            mode,
+                            smart_approval,
+                            diff_lines=diff_lines_count,
+                        )
+                        and request_approval is not None
+                    ):
                         decision_payload = await request_approval(
                             {
                                 "call_id": call_id,
@@ -553,6 +668,74 @@ async def run_react_loop(
                     if snap_sha:
                         edit_result["snapshot_sha"] = snap_sha
                     result_str = json.dumps(edit_result, indent=2, ensure_ascii=False)
+                elif tool_name in ("create_file", "write_file"):
+                    path = str(tool_args["path"])
+                    content_str = str(tool_args.get("content", ""))
+                    try:
+                        target_path = resolve_project_path(project_root, path)
+                    except SecurityError as sec_exc:
+                        raise ToolExecutionError(str(sec_exc)) from sec_exc
+                    if tool_name == "create_file" and target_path.exists():
+                        raise ToolExecutionError(f"File already exists: {path!r}")
+
+                    old_content = ""
+                    if tool_name == "write_file" and target_path.exists() and target_path.is_file():
+                        old_content = target_path.read_bytes().decode("utf-8", errors="replace")
+
+                    import difflib
+
+                    preview_diff = "".join(
+                        difflib.unified_diff(
+                            old_content.splitlines(keepends=True),
+                            content_str.splitlines(keepends=True),
+                            fromfile=f"a/{path}" if old_content else "/dev/null",
+                            tofile=f"b/{path}",
+                        )
+                    )
+                    final_content = content_str
+                    if (
+                        should_request_approval(
+                            tool_name,
+                            mode,
+                            smart_approval,
+                            diff_lines=count_diff_changed_lines(preview_diff),
+                        )
+                        and request_approval is not None
+                    ):
+                        decision_payload = await request_approval(
+                            {
+                                "call_id": call_id,
+                                "tool_name": tool_name,
+                                "args": tool_args,
+                                "path": path,
+                                "diff": preview_diff,
+                                "old_content": old_content,
+                                "new_content": content_str,
+                            }
+                        )
+                        decision = str(decision_payload.get("decision") or "reject").lower()
+                        if decision != "apply":
+                            reject_msg = f"User rejected {tool_name} on {path!r}."
+                            await emit(
+                                {
+                                    "type": "tool_result",
+                                    "call_id": call_id,
+                                    "result": None,
+                                    "error": reject_msg,
+                                }
+                            )
+                            _append_tool_outcome(tool_name, call_id, f"Rejected: {reject_msg}")
+                            continue
+                        raw_edited = decision_payload.get("edited_content")
+                        if isinstance(raw_edited, str):
+                            final_content = raw_edited
+
+                    snap_sha = await _ensure_turn_snapshot()
+                    fn = create_file if tool_name == "create_file" else write_file
+                    write_res = await asyncio.to_thread(fn, project_root, path, final_content)
+                    if snap_sha:
+                        write_res["snapshot_sha"] = snap_sha
+                    result_str = json.dumps(write_res, indent=2, ensure_ascii=False)
                 elif tool_name == "run_command":
                     cmd = str(tool_args.get("cmd") or tool_args.get("command") or "")
                     cwd = str(tool_args.get("cwd") or ".")
@@ -564,7 +747,15 @@ async def run_react_loop(
                     if not work_dir.exists() or not work_dir.is_dir():
                         raise ToolExecutionError(f"Working directory does not exist: {cwd!r}")
 
-                    if mode in ("ask", "auto") and request_approval is not None:
+                    if (
+                        should_request_approval(
+                            "run_command",
+                            mode,
+                            smart_approval,
+                            cmd=cmd,
+                        )
+                        and request_approval is not None
+                    ):
                         decision_payload = await request_approval(
                             {
                                 "call_id": call_id,
@@ -629,13 +820,15 @@ async def run_react_loop(
                 msg["snapshot_sha"] = turn_snapshot_sha
                 break
 
-    await emit({"type": "mascot_state", "state": "happy" if had_tool_success else "idle"})
+    is_cancelled = bool(cancel_event and cancel_event.is_set())
+    await emit({"type": "mascot_state", "state": "idle" if is_cancelled else ("happy" if had_tool_success else "idle")})
     await emit(
         {
             "type": "done",
             "chat_id": chat_id,
             "snapshot_sha": turn_snapshot_sha,
             "tool_mode": tool_mode,
+            "cancelled": is_cancelled,
         }
     )
     return generated_messages

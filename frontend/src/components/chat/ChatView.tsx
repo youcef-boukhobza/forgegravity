@@ -31,6 +31,7 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     pinnedFiles,
     ollamaUrl,
     addUserMessage,
+    addSystemMessage,
     startAssistantMessage,
     markFirstSessionMessageSent,
     setConfig,
@@ -77,6 +78,7 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
 
   const handleSend = async (text: string) => {
     let targetModel = (activeChatId && activeChatModel) || selectedModel;
+    let smartSystemText: string | null = null;
 
     if (smartForgeEnabled) {
       try {
@@ -97,15 +99,28 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
           if (activeChatId) {
             void api.updateChat(activeChatId, { model: routed.model });
           }
-          toast.info(t("chat.smart_routed", { model: routed.model }), { duration: 2200 });
+          const reasonText =
+            routed.reason === "coding"
+              ? t("smart_forge.reason_coding")
+              : t("smart_forge.reason_general");
+          smartSystemText = t("smart_forge.selected", {
+            model: routed.model,
+            reason: reasonText,
+          });
         }
-      } catch {
+      } catch (err) {
+        if ((err as Error).name === "AbortError") {
+          return;
+        }
         toast.warning(t("errors.smart_route_failed"));
       }
     }
 
     markFirstSessionMessageSent();
     addUserMessage(text);
+    if (smartSystemText) {
+      addSystemMessage(smartSystemText);
+    }
     startAssistantMessage();
 
     forgeWs.send({

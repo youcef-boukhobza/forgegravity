@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { Cpu, Globe, Palette, Type, Volume2, X } from "lucide-react";
+import { Cpu, Globe, Palette, ShieldCheck, Type, Volume2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api } from "@/api/client";
+import { api, cancelAllRequests } from "@/api/client";
+import { forgeWs } from "@/api/ws";
+import { hydrateMessages } from "@/components/chat/ChatSidebar";
 import { ModelPickerPanel } from "@/components/models/ModelPickerPanel";
 import { GlassButton } from "@/components/ui/GlassButton";
 import type { SupportedLanguage } from "@/i18n";
@@ -40,14 +42,23 @@ export function ModelSettingsDialog({
     theme,
     fontSize,
     mascotSounds,
+    smartApproval,
     activeChatId,
     activeProject,
+    messages,
+    isStreaming,
     setConfig,
     setLanguage,
     setTheme,
     setFontSize,
     setMascotSounds,
+    setSmartApproval,
+    setActiveChatId,
     setActiveChatModel,
+    setPinnedFiles,
+    setIsStreaming,
+    setMessages,
+    clearMessages,
     setChats,
   } = useAppStore();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -116,9 +127,42 @@ export function ModelSettingsDialog({
     }
   };
 
+  const handleSmartApprovalToggle = async (next: boolean) => {
+    setSmartApproval(next);
+    try {
+      await api.updateSettings({ smart_approval: next });
+      toast.success(t("settings.appearance_updated"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+    }
+  };
+
+  // Reload persisted messages from DB on return without restarting the agent
+  const handleCloseAndReload = async () => {
+    if (activeChatId && !isStreaming) {
+      try {
+        const rows = await api.getChatMessages(activeChatId);
+        setMessages(hydrateMessages(rows));
+      } catch {
+        // ignore if chat was empty/new
+      }
+    }
+    onClose();
+  };
+
   const handleSave = async () => {
     setSaving(true);
+    const modelChanged = draftModel && draftModel !== selectedModel;
+
     try {
+      if (modelChanged) {
+        if (isStreaming || activeChatId) {
+          forgeWs.send({ type: "cancel", chat_id: activeChatId ?? 0 });
+        }
+        cancelAllRequests();
+        setIsStreaming(false);
+      }
+
       await api.updateSettings({
         selected_model: draftModel,
         context_length: draftCtx,
@@ -126,6 +170,7 @@ export function ModelSettingsDialog({
         theme,
         font_size: fontSize,
         mascot_sounds: mascotSounds,
+        smart_approval: smartApproval,
       });
       setConfig({
         selectedModel: draftModel,
@@ -134,19 +179,38 @@ export function ModelSettingsDialog({
         theme,
         fontSize,
         mascotSounds,
+        smartApproval,
       });
 
-      if (activeChatId && draftModel) {
+      if (modelChanged && messages.length > 0) {
+        clearMessages();
+        const created = await api.createChat(
+          activeProject?.id,
+          t("sidebar.untitled"),
+          draftModel
+        );
+        setActiveChatId(created.id);
+        setActiveChatModel(created.model);
+        setPinnedFiles([]);
+        const list = await api.listChats(activeProject?.id);
+        setChats(list);
+      } else if (activeChatId && draftModel) {
         await api.updateChat(activeChatId, { model: draftModel });
         setActiveChatModel(draftModel);
         const list = await api.listChats(activeProject?.id);
         setChats(list);
+        if (!modelChanged && !isStreaming) {
+          const rows = await api.getChatMessages(activeChatId);
+          setMessages(hydrateMessages(rows));
+        }
       }
 
       toast.success(t("settings.model_updated_toast", { model: draftModel }));
       onClose();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+      if ((err as Error).name !== "AbortError") {
+        toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+      }
     } finally {
       setSaving(false);
     }
@@ -158,7 +222,7 @@ export function ModelSettingsDialog({
       aria-labelledby="model-settings-title"
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        void handleCloseAndReload();
       }}
       className="m-auto w-full max-w-2xl border-none bg-transparent p-4 text-[#E8EAED] outline-none"
     >
@@ -182,7 +246,7 @@ export function ModelSettingsDialog({
             <GlassButton
               variant="icon"
               aria-label={t("settings.close_aria")}
-              onClick={onClose}
+              onClick={() => void handleCloseAndReload()}
             >
               <X className="h-4 w-4" />
             </GlassButton>
@@ -261,7 +325,7 @@ export function ModelSettingsDialog({
               />
 
               <div className="mt-6 flex justify-end gap-2.5">
-                <GlassButton variant="ghost" onClick={onClose}>
+                <GlassButton variant="ghost" onClick={() => void handleCloseAndReload()}>
                   {t("common.cancel")}
                 </GlassButton>
                 <GlassButton
@@ -323,6 +387,32 @@ export function ModelSettingsDialog({
                 </div>
               </div>
 
+              {/* Smart Approval toggle */}
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 select-none">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9E6E]" />
+                  <div>
+                    <p className="text-[13px] font-medium text-[#E8EAED]">
+                      {t("settings.smart_approval_label")}
+                    </p>
+                    <p className="text-[11.5px] text-[#9CA3AF]">
+                      {t("settings.smart_approval_desc")}
+                    </p>
+                  </div>
+                </div>
+                <span className="relative inline-flex h-5 w-9 shrink-0 items-center">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={smartApproval}
+                    onChange={(e) => void handleSmartApprovalToggle(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/15 transition peer-checked:bg-[#FF7A45]" />
+                  <span className="absolute start-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4 rtl:peer-checked:-translate-x-4" />
+                </span>
+              </label>
+
               {/* Mascot Sounds toggle */}
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 select-none">
                 <div className="flex items-start gap-2.5">
@@ -350,7 +440,7 @@ export function ModelSettingsDialog({
               </label>
 
               <div className="mt-6 flex justify-end">
-                <GlassButton variant="primary" onClick={onClose}>
+                <GlassButton variant="primary" onClick={() => void handleCloseAndReload()}>
                   {t("common.close")}
                 </GlassButton>
               </div>

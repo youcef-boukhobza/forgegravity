@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 SYSTEM_PROMPT = """You are Forgegravity, a local coding agent running inside the user's project.
-You have these tools: list_dir, read_file, search_files, edit_file, run_command.
+You have these tools: list_dir, read_file, search_files, edit_file, create_file, write_file, run_command.
 Rules:
-- Always read_file before editing.
-- Use edit_file with exact old_text/new_text (never rewrite whole files).
+- Always read_file before editing existing files.
+- Use edit_file with exact old_text/new_text for existing files; use create_file or write_file for new files.
 - Never assume code structure without reading it.
 - After edits, suggest a verification command (test/lint) if one exists.
 - Be concise. Explain your plan before multi-step tasks.
@@ -18,6 +18,8 @@ FALLBACK_TOOL_SYSTEM_PROMPT = """You are Forgegravity. You have access to these 
 - read_file(path)
 - search_files(pattern, glob)
 - edit_file(path, old_text, new_text)
+- create_file(path, content)
+- write_file(path, content)
 - run_command(cmd, cwd)
 
 To call a tool, output EXACTLY this format (nothing before or after):
@@ -110,6 +112,48 @@ EDIT_TOOL_SCHEMAS: list[dict] = [
                     },
                 },
                 "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_file",
+            "description": "Create a brand-new file inside the project (fails if the file already exists).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative file path inside the project.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Initial UTF-8 file contents.",
+                    },
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write or overwrite a file's full UTF-8 content inside the project.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative file path inside the project.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Full UTF-8 file contents.",
+                    },
+                },
+                "required": ["path", "content"],
             },
         },
     },

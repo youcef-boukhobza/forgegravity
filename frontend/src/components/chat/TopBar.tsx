@@ -9,6 +9,7 @@ import {
   Keyboard,
   Minimize2,
   Monitor,
+  MoreHorizontal,
   PanelLeft,
   RefreshCw,
   RotateCcw,
@@ -19,7 +20,8 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { api } from "@/api/client";
+import { api, cancelAllRequests } from "@/api/client";
+import { forgeWs } from "@/api/ws";
 import { hydrateMessages } from "@/components/chat/ChatSidebar";
 import { ProjectSwitcher } from "@/components/chat/ProjectSwitcher";
 import { GlassButton } from "@/components/ui/GlassButton";
@@ -62,8 +64,11 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
     setCommandPaletteOpen,
     setShortcutsOpen,
     setConfig,
+    setActiveChatId,
     setActiveChatModel,
     setActiveToolMode,
+    setPinnedFiles,
+    setIsStreaming,
     setMessages,
     clearMessages,
     setChats,
@@ -71,6 +76,7 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
 
   const [hwHover, setHwHover] = useState(false);
   const [compressing, setCompressing] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const displayModel = (activeChatId && activeChatModel) || selectedModel;
   const activeModelMeta = availableModels.find((m) => m.name === displayModel);
@@ -128,8 +134,24 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
     setModelDropdownOpen(false);
     const meta = availableModels.find((m) => m.name === modelName);
     const isText = Boolean(
-      meta && (meta.tool_mode === "text_based" || meta.supports_native_tools === false || meta.supports_tools === false)
+      meta &&
+        (meta.tool_mode === "text_based" ||
+          meta.supports_native_tools === false ||
+          meta.supports_tools === false)
     );
+
+    // Cancel any active agent generation & in-flight HTTP requests before switching models
+    if (isStreaming || activeChatId) {
+      forgeWs.send({ type: "cancel", chat_id: activeChatId ?? 0 });
+    }
+    cancelAllRequests();
+    setIsStreaming(false);
+
+    const hadMessages = messages.length > 0;
+    if (hadMessages) {
+      clearMessages();
+    }
+
     try {
       await api.updateSettings({
         selected_model: modelName,
@@ -138,19 +160,34 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
       setConfig({ selectedModel: modelName, contextLength: suggestedCtx });
       setActiveToolMode(isText ? "text_based" : "native");
 
-      if (activeChatId) {
+      if (hadMessages) {
+        // Start a brand-new chat using the new model so previous messages stay isolated
+        const created = await api.createChat(
+          activeProject?.id,
+          t("sidebar.untitled"),
+          modelName
+        );
+        setActiveChatId(created.id);
+        setActiveChatModel(created.model);
+        setPinnedFiles([]);
+        const list = await api.listChats(activeProject?.id);
+        setChats(list);
+      } else if (activeChatId) {
         await api.updateChat(activeChatId, { model: modelName });
         setActiveChatModel(modelName);
         const list = await api.listChats(activeProject?.id);
         setChats(list);
       }
+
       if (isText) {
         toast.info(t("models.text_based_selected_toast"));
       } else {
         toast.success(t("chat.model_switched", { model: modelName }));
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+      if ((err as Error).name !== "AbortError") {
+        toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+      }
     }
   };
 
@@ -196,8 +233,8 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
   ];
 
   return (
-    <header className="glass-surface sticky top-0 z-30 mx-3 mt-3 flex min-h-14 flex-wrap items-center justify-between gap-2 px-3 py-2 !rounded-2xl sm:px-4">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+    <header className="glass-surface sticky top-0 z-30 mx-2 mt-2 flex min-h-14 flex-wrap items-center justify-between gap-2 px-2.5 py-2 !rounded-2xl sm:mx-3 sm:mt-3 sm:px-4">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-2.5">
         {!sidebarOpen && (
           <GlassButton
             variant="icon"
@@ -209,21 +246,23 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
           </GlassButton>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[linear-gradient(135deg,#FF7A45_0%,#FFB088_100%)] text-[#08090F] shadow-[0_0_16px_rgba(255,122,69,0.4)]">
             <Flame className="h-4 w-4" />
           </span>
-          <span className="font-semibold tracking-tight text-white">{t("app.name")}</span>
+          <span className="hidden truncate font-semibold tracking-tight text-white sm:inline">
+            {t("app.name")}
+          </span>
         </div>
 
         <ProjectSwitcher />
 
-        {/* Model switcher dropdown next to project name */}
+        {/* Model switcher dropdown */}
         <Popover.Root open={modelDropdownOpen} onOpenChange={setModelDropdownOpen}>
           <Popover.Trigger asChild>
             <button
               type="button"
-              className="flex cursor-pointer items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[12px] text-[#E8EAED] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08]"
+              className="flex min-w-0 max-w-[190px] cursor-pointer items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[12px] text-[#E8EAED] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08] sm:max-w-[260px] sm:gap-2 sm:px-3"
               title={t("topbar.switch_model")}
             >
               <span
@@ -233,19 +272,19 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
                 aria-label={wsConnected ? t("topbar.ws_connected") : t("topbar.ws_disconnected")}
               />
               <Cpu className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
-              <span className="max-w-[140px] truncate font-mono">
+              <span className="min-w-0 truncate font-mono">
                 {displayModel || t("topbar.no_model")}
               </span>
               {displayModel && isTextBased && (
                 <span
                   title={t("topbar.text_based_tooltip")}
-                  className="inline-flex items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FCD34D]"
+                  className="hidden items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FCD34D] sm:inline-flex"
                 >
-                  <Zap className="h-2.5 w-2.5" />
+                  <Zap className="h-2.5 w-2.5 text-[#FF7A45]" />
                   <span>{t("topbar.text_based_badge")}</span>
                 </span>
               )}
-              <ChevronDown className="h-3.5 w-3.5 text-[#9CA3AF]" />
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
             </button>
           </Popover.Trigger>
 
@@ -321,8 +360,8 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
           </Popover.Portal>
         </Popover.Root>
 
-        {/* Context Token Counter + Compress at >= 95% */}
-        <div className="flex items-center gap-1.5">
+        {/* Desktop-only Context Token Counter + Reset */}
+        <div className="hidden items-center gap-1.5 md:flex">
           <span
             data-testid="context-token-counter"
             className={`rounded-full border px-2.5 py-1 font-mono text-[11px] transition ${
@@ -351,23 +390,23 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
               <span>{compressing ? t("topbar.compressing") : t("topbar.compress")}</span>
             </GlassButton>
           )}
-        </div>
 
-        {/* Reset Context button */}
-        <GlassButton
-          variant="glass"
-          size="sm"
-          onClick={() => void handleResetContext()}
-          disabled={isStreaming}
-          title={t("topbar.reset_context")}
-        >
-          <RotateCcw className="h-3.5 w-3.5 text-[#FF9E6E]" />
-          <span className="hidden lg:inline">{t("topbar.reset_context")}</span>
-        </GlassButton>
+          <GlassButton
+            variant="glass"
+            size="sm"
+            onClick={() => void handleResetContext()}
+            disabled={isStreaming}
+            title={t("topbar.reset_context")}
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-[#FF9E6E]" />
+            <span className="hidden xl:inline">{t("topbar.reset_context")}</span>
+          </GlassButton>
+        </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {/* Approval mode 3-way pill (ask / auto / yolo) */}
+      {/* Desktop secondary actions (>= 768px) */}
+      <div className="hidden flex-wrap items-center gap-2 md:flex">
+        {/* Approval mode 3-way pill */}
         <div
           role="group"
           aria-label={t("topbar.approval_mode_label")}
@@ -422,7 +461,7 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
           </span>
         </label>
 
-        {/* Hardware status indicator with hover/focus card */}
+        {/* Hardware status indicator */}
         <div
           className="relative"
           onMouseEnter={() => setHwHover(true)}
@@ -493,7 +532,7 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
           title={t("topbar.setup")}
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{t("topbar.setup")}</span>
+          <span className="hidden lg:inline">{t("topbar.setup")}</span>
         </GlassButton>
 
         <GlassButton
@@ -504,6 +543,135 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
         >
           <Sparkles className="h-4 w-4 text-[#FF9E6E]" />
         </GlassButton>
+      </div>
+
+      {/* Mobile overflow "..." dropdown (< 768px) */}
+      <div className="flex items-center gap-1 md:hidden">
+        <Popover.Root open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+          <Popover.Trigger asChild>
+            <GlassButton
+              variant="icon"
+              aria-label={t("topbar.more_actions")}
+              title={t("topbar.more_actions")}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </GlassButton>
+          </Popover.Trigger>
+
+          <Popover.Portal>
+            <Popover.Content
+              side="bottom"
+              align="end"
+              sideOffset={8}
+              className="glass-elevated z-50 w-72 space-y-2 p-3 !rounded-2xl shadow-2xl outline-none"
+            >
+              {/* Smart Forge toggle */}
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[12.5px] text-[#E8EAED]">
+                <span className="inline-flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-[#FF7A45]" />
+                  <span>{t("topbar.smart_forge")}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={smartForgeEnabled}
+                  onChange={(e) => void handleToggleSmartForge(e.target.checked)}
+                  className="h-4 w-4 accent-[#FF7A45]"
+                />
+              </label>
+
+              {/* Approval mode selector */}
+              <div className="flex items-center justify-between gap-1 rounded-xl border border-white/10 bg-white/[0.04] p-1 text-[11.5px]">
+                {approvalOptions.map((opt) => (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => void handleApprovalModeChange(opt.mode)}
+                    className={`flex-1 cursor-pointer rounded-lg py-1 font-medium transition ${
+                      approvalMode === opt.mode
+                        ? "bg-[#FF7A45] text-[#08090F]"
+                        : "text-[#9CA3AF]"
+                    }`}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                ))}
+              </div>
+
+              {/* Token counter + Reset */}
+              <div className="flex items-center justify-between gap-2 px-1 text-[12px] text-[#9CA3AF]">
+                <span className="font-mono">
+                  {t("topbar.context_tokens", {
+                    used: formatCompactTokens(estimatedTokens),
+                    max: formatCompactTokens(contextLength),
+                  })}
+                </span>
+                {showCompressButton && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void handleCompressContext();
+                    }}
+                    className="text-[#FCA5A5] underline"
+                  >
+                    {t("topbar.compress")}
+                  </button>
+                )}
+              </div>
+
+              <div className="h-px bg-white/10" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void handleResetContext();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-[#E8EAED] hover:bg-white/[0.06]"
+              >
+                <RotateCcw className="h-4 w-4 text-[#FF9E6E]" />
+                <span>{t("topbar.reset_context")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setCommandPaletteOpen(true);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-[#E8EAED] hover:bg-white/[0.06]"
+              >
+                <Command className="h-4 w-4 text-[#FF9E6E]" />
+                <span>{t("topbar.command_palette")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenModelSettings();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-[#E8EAED] hover:bg-white/[0.06]"
+              >
+                <Settings className="h-4 w-4 text-[#FF9E6E]" />
+                <span>{t("topbar.manage_models")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenSetup();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-[#E8EAED] hover:bg-white/[0.06]"
+              >
+                <RefreshCw className="h-4 w-4 text-[#9CA3AF]" />
+                <span>{t("topbar.setup")}</span>
+              </button>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
     </header>
   );

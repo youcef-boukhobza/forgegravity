@@ -80,6 +80,7 @@ export interface OnboardingState {
   language: "ar" | "en" | "fr";
   smart_forge_enabled: boolean;
   approval_mode?: "ask" | "auto" | "yolo";
+  smart_approval?: boolean;
   theme?: "dark" | "light" | "system";
   font_size?: "small" | "medium" | "large" | string;
   mascot: {
@@ -110,16 +111,39 @@ export interface BackendMessage {
   created_at: string;
 }
 
-async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(body || `HTTP ${res.status}`);
+const activeAbortControllers = new Set<AbortController>();
+
+export function cancelAllRequests(): void {
+  for (const ctrl of activeAbortControllers) {
+    ctrl.abort();
   }
-  return res.json() as Promise<T>;
+  activeAbortControllers.clear();
+}
+
+async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  activeAbortControllers.add(controller);
+  if (init?.signal) {
+    if (init.signal.aborted) {
+      controller.abort();
+    } else {
+      init.signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+  }
+  try {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      ...init,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(body || `HTTP ${res.status}`);
+    }
+    return (await res.json()) as T;
+  } finally {
+    activeAbortControllers.delete(controller);
+  }
 }
 
 export const api = {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
-import { AnimatePresence, motion } from "framer-motion";
-import { Eye, EyeOff, Info, RotateCcw, Sparkles } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { Eye, EyeOff, Info, Loader2, RotateCcw, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { forgeWs } from "@/api/ws";
@@ -18,6 +18,7 @@ interface MascotControllerProps {
 
 export function MascotController({ onOpenSettings }: MascotControllerProps) {
   const { t } = useTranslation();
+  const prefersReducedMotion = useReducedMotion();
   const {
     mascotMood,
     mascotEnabled,
@@ -213,6 +214,24 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
             className="fixed end-4 bottom-4 z-40 flex items-center gap-3"
           >
             <SpeechBubble text={mascotBubble} placement="left" />
+
+            <AnimatePresence>
+              {mascotMood === "thinking" && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.85 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.85 }}
+                  transition={spring}
+                  className="glass-surface flex h-8 w-8 items-center justify-center !rounded-full border border-[#FF7A45]/35"
+                >
+                  <Loader2
+                    className={`h-4 w-4 text-[#FF7A45] ${
+                      prefersReducedMotion ? "" : "animate-spin"
+                    }`}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             <Popover.Root open={popoverOpen} onOpenChange={setPopoverOpen}>
               <Popover.Trigger asChild>

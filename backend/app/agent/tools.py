@@ -202,6 +202,77 @@ def edit_file(
     }
 
 
+def create_file(
+    project_root: Path,
+    path: str,
+    content: str,
+) -> dict[str, Any]:
+    """Create a new UTF-8 file inside `project_root`; fails if it already exists."""
+    target = resolve_project_path(project_root, path)
+    if target.exists():
+        raise ToolExecutionError(f"File already exists: {path!r}")
+
+    encoded = content.encode("utf-8")
+    if len(encoded) > settings.max_file_bytes:
+        raise ToolExecutionError(
+            f"File exceeds maximum size of {settings.max_file_bytes} bytes: {path!r}"
+        )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(encoded)
+    diff_lines = difflib.unified_diff(
+        [],
+        content.splitlines(keepends=True),
+        fromfile="/dev/null",
+        tofile=f"b/{path}",
+    )
+    return {
+        "path": path,
+        "old_content": "",
+        "new_content": content,
+        "diff": "".join(diff_lines),
+        "created": True,
+        "applied": True,
+        "bytes": len(encoded),
+    }
+
+
+def write_file(
+    project_root: Path,
+    path: str,
+    content: str,
+) -> dict[str, Any]:
+    """Write or replace the full UTF-8 content of a file inside `project_root`."""
+    target = resolve_project_path(project_root, path)
+    encoded = content.encode("utf-8")
+    if len(encoded) > settings.max_file_bytes:
+        raise ToolExecutionError(
+            f"File exceeds maximum size of {settings.max_file_bytes} bytes: {path!r}"
+        )
+
+    old_content = ""
+    if target.exists() and target.is_file():
+        old_content = read_file(project_root, path)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(encoded)
+    diff_lines = difflib.unified_diff(
+        old_content.splitlines(keepends=True),
+        content.splitlines(keepends=True),
+        fromfile=f"a/{path}" if old_content else "/dev/null",
+        tofile=f"b/{path}",
+    )
+    return {
+        "path": path,
+        "old_content": old_content,
+        "new_content": content,
+        "diff": "".join(diff_lines),
+        "written": True,
+        "applied": True,
+        "bytes": len(encoded),
+    }
+
+
 def run_command(
     project_root: Path,
     cmd: str,

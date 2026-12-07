@@ -116,8 +116,8 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
       <ellipse cx="80" cy="136" rx="46" ry="9" fill="#000000" fillOpacity="0.45" />
       <ellipse cx="80" cy="134" rx="34" ry="5" fill="#FF7A45" fillOpacity={isWorking || isHappy ? 0.28 : 0.1} />
 
-      {/* Thinking dots above Forge */}
-      {isThinking && (
+      {/* Thinking pulsing dots above Forge (sparks removed) */}
+      {(isThinking || isWorking) && (
         <g>
           {[0, 1, 2].map((idx) => (
             <motion.circle
@@ -125,9 +125,17 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
               cx={68 + idx * 12}
               cy={22}
               r={3.5}
-              fill="#FF9E6E"
-              animate={prefersReducedMotion ? {} : { y: [0, -5, 0], opacity: [0.45, 1, 0.45] }}
-              transition={{ duration: 0.9, delay: idx * 0.18, repeat: Infinity }}
+              fill={isWorking ? "#FF7A45" : "#FF9E6E"}
+              animate={
+                prefersReducedMotion
+                  ? { opacity: 0.85 }
+                  : { y: [0, -5, 0], opacity: [0.4, 1, 0.4] }
+              }
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : { duration: 0.9, delay: idx * 0.18, repeat: Infinity }
+              }
             />
           ))}
         </g>
@@ -148,28 +156,6 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
         >
           ?
         </motion.text>
-      )}
-
-      {/* Sparks during working or happy */}
-      {(isWorking || isHappy) && !prefersReducedMotion && (
-        <g>
-          {[
-            { cx: 58, dx: -14, dy: -26, delay: 0 },
-            { cx: 82, dx: 4, dy: -32, delay: 0.15 },
-            { cx: 102, dx: 16, dy: -24, delay: 0.3 },
-          ].map((sp, i) => (
-            <motion.circle
-              key={i}
-              cx={sp.cx}
-              cy={42}
-              r={isHappy ? 3.5 : 2.8}
-              fill={isHappy ? "#FBBF24" : "#FF7A45"}
-              initial={{ x: 0, y: 0, opacity: 1, scale: 1 }}
-              animate={{ x: sp.dx, y: sp.dy, opacity: [0, 1, 0], scale: [0.8, 1.2, 0.3] }}
-              transition={{ duration: 0.75, delay: sp.delay, repeat: Infinity, ease: "easeOut" }}
-            />
-          ))}
-        </g>
       )}
 
       {/* Waving curved steel arm (appears on wave) */}

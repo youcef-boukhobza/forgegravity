@@ -42,6 +42,7 @@ class SettingsUpdateRequest(BaseModel):
     selected_model: str | None = None
     context_length: int | None = None
     approval_mode: str | None = None
+    smart_approval: bool | None = None
     onboarding_completed: bool | None = None
     mascot_enabled: bool | None = None
     mascot_sounds: bool | None = None
@@ -222,7 +223,8 @@ def get_onboarding_status(session: Session = Depends(get_session)) -> dict[str, 
         "context_length": int(get_setting(session, "context_length", "32768")),
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
-        "approval_mode": get_setting(session, "approval_mode", "ask"),
+        "approval_mode": get_setting(session, "approval_mode", "auto"),
+        "smart_approval": get_setting(session, "smart_approval", "true") == "true",
         "theme": get_setting(session, "theme", "dark"),
         "font_size": get_setting(session, "font_size", "medium"),
         "mascot": {
@@ -258,13 +260,15 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
         "ollama_url": get_setting(session, "ollama_url", "http://localhost:11434"),
         "selected_model": get_setting(session, "selected_model", ""),
         "context_length": int(get_setting(session, "context_length", "32768")),
-        "approval_mode": get_setting(session, "approval_mode", "ask"),
+        "approval_mode": get_setting(session, "approval_mode", "auto"),
+        "smart_approval": get_setting(session, "smart_approval", "true") == "true",
         "onboarding_completed": get_setting(session, "onboarding_completed", "false") == "true",
         "theme": get_setting(session, "theme", "dark"),
         "font_size": get_setting(session, "font_size", "medium"),
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
-        "approval_mode": get_setting(session, "approval_mode", "ask"),
+        "approval_mode": get_setting(session, "approval_mode", "auto"),
+        "smart_approval": get_setting(session, "smart_approval", "true") == "true",
         "theme": get_setting(session, "theme", "dark"),
         "font_size": get_setting(session, "font_size", "medium"),
         "hardware_profile": hw.to_dict(),
@@ -294,6 +298,8 @@ def update_settings(
         if mode not in _VALID_APPROVAL_MODES:
             raise HTTPException(status_code=400, detail="Invalid approval_mode; expected ask, auto, or yolo.")
         set_setting(session, "approval_mode", mode)
+    if payload.smart_approval is not None:
+        set_setting(session, "smart_approval", "true" if payload.smart_approval else "false")
     if payload.onboarding_completed is not None:
         set_setting(session, "onboarding_completed", "true" if payload.onboarding_completed else "false")
     if payload.language is not None:

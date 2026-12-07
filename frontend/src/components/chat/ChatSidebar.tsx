@@ -144,6 +144,17 @@ export function ChatSidebar() {
 
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
 
+  // Auto-collapse sidebar on viewports < 1024px and expand when >= 1024px
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1023px)");
+    setSidebarOpen(!mq.matches);
+    const onChange = (evt: MediaQueryListEvent) => {
+      setSidebarOpen(!evt.matches);
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [setSidebarOpen]);
+
   useEffect(() => {
     const dialog = deleteDialogRef.current;
     if (!dialog) return;
@@ -283,9 +294,14 @@ export function ChatSidebar() {
 
   return (
     <>
+      <div
+        aria-hidden="true"
+        onClick={() => setSidebarOpen(false)}
+        className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs lg:hidden"
+      />
       <aside
         aria-label={t("sidebar.title")}
-        className="glass-surface sticky top-[76px] z-20 ms-3 mb-3 flex h-[calc(100vh-88px)] w-72 shrink-0 flex-col p-3 !rounded-2xl"
+        className="glass-surface fixed top-3 bottom-3 start-3 z-50 flex w-72 shrink-0 flex-col p-3 !rounded-2xl lg:sticky lg:top-[76px] lg:bottom-auto lg:z-20 lg:ms-3 lg:mb-3 lg:h-[calc(100vh-88px)]"
       >
         {/* Top New Chat + Collapse */}
         <div className="flex items-center gap-2">

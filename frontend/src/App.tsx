@@ -104,7 +104,8 @@ function ForgeAppShell() {
           contextLength: onboarding.context_length,
           language: lang,
           smartForgeEnabled: onboarding.smart_forge_enabled ?? true,
-          approvalMode: onboarding.approval_mode ?? "ask",
+          approvalMode: onboarding.approval_mode ?? "auto",
+          smartApproval: onboarding.smart_approval ?? true,
           theme: themeVal,
           fontSize: fontVal,
           mascotSounds: Boolean(onboarding.mascot?.sounds),
@@ -279,6 +280,7 @@ function ForgeAppShell() {
     forgeWs.connect();
     const unsubStatus = forgeWs.onStatus((connected) => setWsConnected(connected));
     const unsubEvents = forgeWs.onEvent((evt) => {
+      const currentActiveChatId = useAppStore.getState().activeChatId;
       switch (evt.type) {
         case "chat_meta":
           setActiveChatId(evt.chat_id);
@@ -295,6 +297,9 @@ function ForgeAppShell() {
             .catch(() => {});
           break;
         case "token":
+          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
+            break;
+          }
           setActiveChatId(evt.chat_id);
           appendToken(evt.delta);
           break;
@@ -302,7 +307,10 @@ function ForgeAppShell() {
           addToolCall({ callId: evt.call_id, name: evt.name, args: evt.args });
           break;
         case "approval_request":
-          if (evt.tool_name === "edit_file") {
+          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
+            break;
+          }
+          if (evt.tool_name === "edit_file" || evt.tool_name === "create_file" || evt.tool_name === "write_file") {
             attachDiffApproval(evt.call_id, {
               requestId: evt.request_id,
               path: evt.path ?? String(evt.args.path ?? ""),
@@ -328,6 +336,9 @@ function ForgeAppShell() {
           toast.warning(t("chat.tool_parse_warning"));
           break;
         case "snapshot":
+          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
+            break;
+          }
           attachSnapshotSha(evt.sha);
           break;
         case "git_warning":
@@ -339,6 +350,9 @@ function ForgeAppShell() {
           appendErrorMessage(evt.message);
           break;
         case "done":
+          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
+            break;
+          }
           setActiveChatId(evt.chat_id);
           finishAssistantMessage(evt.snapshot_sha);
           void api
@@ -394,7 +408,7 @@ function ForgeAppShell() {
             onOpenSetup={() => setForceWizard(true)}
             onOpenModelSettings={() => openSettings("models")}
           />
-          <div className="relative z-10 flex min-h-[calc(100vh-76px)] items-start gap-2">
+          <div className="relative flex min-h-[calc(100vh-76px)] items-start gap-2">
             <ChatSidebar />
             <ChatView onOpenModelSettings={() => openSettings("models")} />
           </div>

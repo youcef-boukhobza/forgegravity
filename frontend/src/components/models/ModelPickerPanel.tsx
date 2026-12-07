@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   Cpu,
   Flame,
   Monitor,
   RefreshCw,
+  Search,
   SlidersHorizontal,
   Terminal,
+  XCircle,
   Zap,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -321,6 +324,7 @@ export function ModelPickerPanel({
                 )}
                 {isTextBased && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-2 py-0.5 text-[11px] font-medium text-[#FCD34D]">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[#FBBF24]" />
                     {t("models.text_based_badge")}
                   </span>
                 )}
@@ -407,6 +411,7 @@ export function ModelPickerPanel({
     return (
       <div className="space-y-4" aria-busy="true">
         <div className="flex items-center gap-2 text-[13.5px] text-[#FF9E6E]">
+          <Search className="h-4 w-4 shrink-0" />
           <span>{t("models.checking_hw_models")}</span>
         </div>
         <div className="space-y-3">
@@ -477,7 +482,10 @@ export function ModelPickerPanel({
           {groups.nativeModels.length > 0 && (
             <details className="forge-group glass-surface !rounded-2xl p-3" open>
               <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#86EFAC]">
-                <span>{t("models.group_native", { count: groups.nativeModels.length })}</span>
+                <span className="inline-flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4ADE80]" />
+                  <span>{t("models.group_native", { count: groups.nativeModels.length })}</span>
+                </span>
                 <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
               </summary>
               <motion.div {...fadeUp} className="mt-3 space-y-2.5">
@@ -489,7 +497,10 @@ export function ModelPickerPanel({
           {groups.textBasedModels.length > 0 && (
             <details className="forge-group glass-surface !rounded-2xl border-[#FBBF24]/25 p-3" open>
               <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#FCD34D]">
-                <span>{t("models.group_text_based", { count: groups.textBasedModels.length })}</span>
+                <span className="inline-flex items-center gap-2">
+                  <Zap className="h-4 w-4 shrink-0 text-[#FF7A45]" />
+                  <span>{t("models.group_text_based", { count: groups.textBasedModels.length })}</span>
+                </span>
                 <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
               </summary>
               <div className="mt-3 space-y-2.5">{groups.textBasedModels.map(renderModelCard)}</div>
@@ -499,7 +510,10 @@ export function ModelPickerPanel({
           {groups.tooBigModels.length > 0 && (
             <details className="forge-group glass-surface !rounded-2xl border-[#F87171]/35 p-3">
               <summary className="flex items-center justify-between gap-2 px-1 py-1 text-[13px] font-semibold text-[#FCA5A5]">
-                <span>{t("models.group_too_big", { count: groups.tooBigModels.length })}</span>
+                <span className="inline-flex items-center gap-2">
+                  <XCircle className="h-4 w-4 shrink-0 text-[#F87171]" />
+                  <span>{t("models.group_too_big", { count: groups.tooBigModels.length })}</span>
+                </span>
                 <ChevronDown className="forge-chevron h-4 w-4 text-[#9CA3AF]" />
               </summary>
               <div className="mt-3 space-y-2.5">{groups.tooBigModels.map(renderModelCard)}</div>
