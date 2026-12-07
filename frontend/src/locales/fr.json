@@ -125,15 +125,24 @@
     "mention_empty": "Aucun fichier correspondant",
     "start_new_chat": "Nouvelle discussion",
     "change_model": "Changer de modèle",
-    "use_tools_instead_of_printing": "Veuillez utiliser les outils de fichiers pour créer ou modifier les fichiers au lieu d'afficher le code ici."
+    "use_tools_instead_of_printing": "Veuillez utiliser les outils de fichiers pour créer ou modifier les fichiers au lieu d'afficher le code ici.",
+    "attached_files": "Fichiers joints :",
+    "remove_attachment": "Retirer {{name}}",
+    "attachment_truncated": "{{name}} a été tronqué à 100 Ko pour respecter la limite de contexte.",
+    "attachment_binary_skipped": "{{name}} ignoré car il semble être un fichier binaire.",
+    "attachment_read_failed": "Impossible de lire {{name}}.",
+    "analyze_attachments_default": "Veuillez analyser les fichiers joints."
   },
   "tools": {
     "creating_file": "Création de {{path}}...",
-    "created_file": "{{path}} créé avec succès",
+    "created_file": "Créé {{path}}",
+    "created_file_lines": "Créé {{path}} ({{lines}} lignes)",
     "create_failed": "Échec de création de {{path}}",
     "editing_file": "Modification de {{path}}...",
-    "edited_file": "{{path}} modifié avec succès",
-    "edit_failed": "Échec de modification de {{path}}"
+    "edited_file": "Modifié {{path}}",
+    "edited_file_lines": "Modifié {{path}} ({{lines}} lignes)",
+    "edit_failed": "Échec de modification de {{path}}",
+    "view_in_editor": "Voir"
   },
   "smart_forge": {
     "selected": "Smart Forge : {{model}} sélectionné car {{reason}}.",
@@ -270,11 +279,36 @@
     "rejected_badge": "Rejeté"
   },
   "approval": {
-    "run_title": "Confirmer la commande",
+    "run_title": "Autoriser l'exécution de la commande suivante ?",
+    "antigravity_title": "Allow execution of the following command?",
     "run_subtitle": "L'agent demande à exécuter la commande suivante dans votre projet :",
     "run_cwd": "Répertoire :",
     "run_btn": "Exécuter",
-    "cancel_btn": "Annuler"
+    "cancel_btn": "Annuler",
+    "opt_allow_once": "Oui, autoriser cette fois",
+    "opt_allow_conversation": "Oui, et toujours autoriser dans cette conversation",
+    "opt_allow_global": "Oui, et toujours autoriser (globalement)",
+    "opt_reject_reason": "Non (expliquer à l'agent)",
+    "reason_placeholder": "Expliquez à l'agent pourquoi ou quoi faire à la place...",
+    "skip_btn": "Ignorer",
+    "submit_btn": "Valider",
+    "shortcut_hint": "Raccourcis : 1–4 pour choisir · Entrée pour valider · Échap pour ignorer"
+  },
+  "ide": {
+    "tab_chats": "Discussions",
+    "tab_files": "Fichiers",
+    "explorer_empty": "Ouvrez un projet pour explorer ses fichiers.",
+    "explorer_search": "Filtrer les fichiers...",
+    "editor_title": "Éditeur de code",
+    "editor_empty": "Sélectionnez un fichier ou laissez l'agent modifier un fichier pour l'afficher ici.",
+    "terminal_title": "Terminal",
+    "terminal_empty": "La sortie en direct (stdout / stderr) des commandes s'affichera ici.",
+    "terminal_clear": "Effacer",
+    "toggle_editor": "Éditeur de code",
+    "toggle_terminal": "Terminal",
+    "status_thinking": "Réflexion...",
+    "status_waiting_permission": "En attente d'autorisation...",
+    "status_running_command": "Exécution de la commande..."
   },
   "git": {
     "not_initialized": "Initialisez Git d'abord pour activer les instantanés automatiques et Annuler.",

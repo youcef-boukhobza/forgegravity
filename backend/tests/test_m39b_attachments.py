@@ -1,0 +1,101 @@
+"""M3.9b file attachments tests (context injection, 100 KB cap, WebSocket handling)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from app.agent.loop import run_react_loop
+from app.config import settings
+from app.db import init_db
+from app.main import app
+
+
+class _AttachmentFakeOllama:
+    def __init__(self) -> None:
+        self.calls: list[list[dict[str, Any]]] = []
+
+    async def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        context_length: int = 32768,
+    ) -> AsyncIterator[dict[str, Any]]:
+        self.calls.append([dict(m) for m in messages])
+        yield {"message": {"content": "Reviewed your attached file."}}
+
+
+def test_attachments_injected_and_capped_in_react_loop(tmp_path: Path) -> None:
+    client = _AttachmentFakeOllama()
+    events: list[dict[str, Any]] = []
+    oversized = "X" * (settings.max_file_bytes + 5000)
+
+    async def _emit(ev: dict[str, Any]) -> None:
+        events.append(ev)
+
+    asyncio.run(
+        run_react_loop(
+            chat_id=401,
+            user_text="Summarize the logs",
+            project_root=tmp_path,
+            model="qwen2.5-coder:7b",
+            context_length=32768,
+            ollama_client=client,  # type: ignore[arg-type]
+            history=[],
+            emit=_emit,
+            attachments=[
+                {"name": "notes.txt", "content": "hello world"},
+                {"name": "big.log", "content": oversized},
+            ],
+            enable_tools=False,
+        )
+    )
+
+    system_msg = client.calls[0][0]["content"]
+    assert "### Attached file: notes.txt" in system_msg
+    assert "hello world" in system_msg
+    assert "### Attached file: big.log [truncated to 100 KB]" in system_msg
+    assert oversized not in system_msg
+    assert any(ev.get("type") == "done" for ev in events)
+
+
+def test_ws_send_message_forwards_attachments(tmp_path: Path, monkeypatch: Any) -> None:
+    db_file = tmp_path / "ws_att.db"
+    init_db(db_url=f"sqlite:///{db_file}", default_project_path=tmp_path)
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_loop(**kwargs: Any) -> list[dict[str, Any]]:
+        captured["user_text"] = kwargs["user_text"]
+        captured["attachments"] = kwargs["attachments"]
+        await kwargs["emit"]({"type": "done", "chat_id": kwargs["chat_id"], "tool_mode": "general"})
+        return [{"role": "assistant", "content": "OK"}]
+
+    monkeypatch.setattr("app.main.run_react_loop", _fake_loop)
+
+    test_client = TestClient(app)
+    test_client.post("/api/settings", json={"selected_model": "qwen2.5-coder:7b"})
+
+    with test_client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {
+                "type": "send_message",
+                "chat_id": 0,
+                "general_chat": True,
+                "model": "qwen2.5-coder:7b",
+                "text": "",
+                "attachments": [
+                    {"name": "dir/snippet.py", "content": "print(42)", "size": 9},
+                ],
+            }
+        )
+        frames = [ws.receive_json(), ws.receive_json()]
+
+    assert any(f.get("type") == "done" for f in frames)
+    assert captured["attachments"] == [{"name": "snippet.py", "content": "print(42)", "size": 9}]
+    assert "snippet.py" in captured["user_text"]

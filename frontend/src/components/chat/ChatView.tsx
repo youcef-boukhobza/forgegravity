@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { GitBranch, Zap } from "lucide-react";
+import { GitBranch, Loader2, ShieldAlert, Terminal, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
@@ -8,10 +8,12 @@ import { forgeWs } from "@/api/ws";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { MessageBubble } from "@/components/chat/MessageBubble";
 import { RunCommandModal } from "@/components/chat/RunCommandModal";
+import { TerminalPanel } from "@/components/ide/TerminalPanel";
 import { Forge } from "@/components/mascot/Forge";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp, spring } from "@/lib/motion";
-import { useAppStore } from "@/store/appStore";
+import { stripRawToolJson } from "@/lib/sanitizeToolText";
+import { type AttachedFileItem, useAppStore } from "@/store/appStore";
 
 const FENCE_BLOCK_RE = /```[\s\S]*?```/g;
 const SHOW_CODE_HINTS = [
@@ -59,6 +61,7 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     onboardingCompleted,
     showWelcomeOverlay,
     activeToolMode,
+    agentStatus,
     addUserMessage,
     addSystemMessage,
     startAssistantMessage,
@@ -111,7 +114,8 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
         (tc) => tc.name === "create_file" || tc.name === "write_file" || tc.name === "edit_file"
       )
     );
-    if (usedWriteTools || !hasLongCodeBlock(last.content)) {
+    const cleanedContent = stripRawToolJson(last.content);
+    if (usedWriteTools || !hasLongCodeBlock(cleanedContent)) {
       return;
     }
 
@@ -140,13 +144,17 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
         activeModelMeta.supports_tools === false)
   );
 
-  const handleSend = async (text: string) => {
+  const handleSend = async (text: string, attachments: AttachedFileItem[] = []) => {
+    const trimmed = text.trim();
+    const displayText = trimmed || t("chat.analyze_attachments_default");
+    const routeText =
+      trimmed || `Analyze files: ${attachments.map((a) => a.name).join(" ")}`;
     let targetModel = (activeChatId && activeChatModel) || selectedModel;
     let smartSystemText: string | null = null;
 
     if (smartForgeEnabled) {
       try {
-        const routed = await api.smartRoute(text, ollamaUrl);
+        const routed = await api.smartRoute(routeText, ollamaUrl);
         if (routed.model) {
           targetModel = routed.model;
           const matchedMeta = availableModels.find((m) => m.name === routed.model);
@@ -184,7 +192,10 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     if (mascotEnabled) {
       setMascotMood("thinking");
     }
-    addUserMessage(text);
+    addUserMessage(
+      displayText,
+      attachments.map(({ name, size }) => ({ name, size }))
+    );
     if (smartSystemText) {
       addSystemMessage(smartSystemText);
     }
@@ -196,8 +207,12 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
       general_chat: isGeneralChat,
       project_id: activeProject?.id ?? null,
       model: targetModel,
-      text,
-      attachments: [],
+      text: displayText,
+      attachments: attachments.map(({ name, content, size }) => ({
+        name,
+        content,
+        size,
+      })),
       mentioned_files: isGeneralChat ? [] : pinnedFiles,
     });
   };
@@ -283,8 +298,37 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
         )}
       </div>
 
+      <TerminalPanel />
+
+      {agentStatus !== "idle" && (
+        <div
+          role="status"
+          data-testid="agent-live-status"
+          className="mx-auto mb-1 flex w-full max-w-[820px] items-center justify-center px-4"
+        >
+          <span className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-[#141926]/90 px-3 py-1 text-[12px] text-[#E8EAED] shadow-lg backdrop-blur-md">
+            {agentStatus === "waiting_permission" ? (
+              <>
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" />
+                <span>{t("ide.status_waiting_permission")}</span>
+              </>
+            ) : agentStatus === "running_command" ? (
+              <>
+                <Terminal className="h-3.5 w-3.5 shrink-0 text-[#FF7A45]" />
+                <span>{t("ide.status_running_command")}</span>
+              </>
+            ) : (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#FF9E6E]" />
+                <span>{t("ide.status_thinking")}</span>
+              </>
+            )}
+          </span>
+        </div>
+      )}
+
       <ChatInput
-        onSend={(text) => void handleSend(text)}
+        onSend={(text, attachments) => void handleSend(text, attachments)}
         onCancel={handleCancel}
         isStreaming={isStreaming}
       />

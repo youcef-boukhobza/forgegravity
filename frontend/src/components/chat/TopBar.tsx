@@ -2,11 +2,13 @@ import * as Popover from "@radix-ui/react-popover";
 import {
   Check,
   ChevronDown,
+  Code2,
   Cpu,
   Flame,
   PanelLeft,
   Settings,
   SquarePen,
+  Terminal,
   Zap,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -31,12 +33,16 @@ export function TopBar({ onOpenModelSettings }: TopBarProps) {
     selectedModel,
     availableModels,
     sidebarOpen,
+    editorOpen,
+    terminalOpen,
     wsConnected,
     isStreaming,
     messages,
     mascotEnabled,
     modelDropdownOpen,
     setSidebarOpen,
+    setEditorOpen,
+    setTerminalOpen,
     setModelDropdownOpen,
     setMascotEnabled,
     setConfig,
@@ -180,8 +186,10 @@ export function TopBar({ onOpenModelSettings }: TopBarProps) {
           title={t("topbar.new_chat")}
           className="shrink-0"
         >
-          <SquarePen className="h-3.5 w-3.5 text-[#FF9E6E]" />
-          <span className="hidden sm:inline">{t("topbar.new_chat")}</span>
+          <SquarePen className="h-4 w-4 shrink-0 text-[#FF9E6E]" />
+          <span className="forge-btn-label hidden whitespace-nowrap sm:inline">
+            {t("topbar.new_chat")}
+          </span>
         </GlassButton>
 
         {/* 3. Model Selector */}
@@ -189,7 +197,7 @@ export function TopBar({ onOpenModelSettings }: TopBarProps) {
           <Popover.Trigger asChild>
             <button
               type="button"
-              className="flex min-w-0 max-w-[180px] cursor-pointer items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[12px] text-[#E8EAED] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08] sm:max-w-[260px] sm:gap-2 sm:px-3"
+              className="inline-flex h-8 min-w-0 max-w-[200px] cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-white/[0.04] px-2.5 text-[12px] leading-none text-[#E8EAED] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08] sm:max-w-[280px] sm:px-3"
               title={t("topbar.switch_model")}
             >
               <span
@@ -198,20 +206,20 @@ export function TopBar({ onOpenModelSettings }: TopBarProps) {
                 }`}
                 aria-label={wsConnected ? t("topbar.ws_connected") : t("topbar.ws_disconnected")}
               />
-              <Cpu className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
-              <span className="min-w-0 truncate font-mono">
+              <Cpu className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+              <span className="forge-btn-label min-w-0 truncate font-mono">
                 {displayModel || t("topbar.no_model")}
               </span>
               {displayModel && isTextBased && (
                 <span
                   title={t("topbar.text_based_tooltip")}
-                  className="hidden items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FCD34D] md:inline-flex"
+                  className="hidden shrink-0 items-center gap-1 rounded-full border border-[#FBBF24]/40 bg-[#FBBF24]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FCD34D] md:inline-flex"
                 >
-                  <Zap className="h-2.5 w-2.5 text-[#FF7A45]" />
-                  <span>{t("topbar.text_based_badge")}</span>
+                  <Zap className="h-3 w-3 shrink-0 text-[#FF7A45]" />
+                  <span className="forge-btn-label">{t("topbar.text_based_badge")}</span>
                 </span>
               )}
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+              <ChevronDown className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
             </button>
           </Popover.Trigger>
 
@@ -278,18 +286,52 @@ export function TopBar({ onOpenModelSettings }: TopBarProps) {
                   setModelDropdownOpen(false);
                   onOpenModelSettings();
                 }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-[12.5px] text-[#FF9E6E] transition hover:bg-white/[0.07]"
+                className="inline-flex w-full cursor-pointer items-center justify-start gap-2 whitespace-nowrap rounded-xl px-2.5 py-2 text-start text-[12.5px] leading-none text-[#FF9E6E] transition hover:bg-white/[0.07]"
               >
-                <Settings className="h-3.5 w-3.5" />
-                <span>{t("topbar.manage_models")}</span>
+                <Settings className="h-4 w-4 shrink-0" />
+                <span className="forge-btn-label whitespace-nowrap">{t("topbar.manage_models")}</span>
               </button>
             </Popover.Content>
           </Popover.Portal>
         </Popover.Root>
       </div>
 
-      {/* Right actions: Settings icon & Forge toggle */}
+      {/* Right actions: Code Viewer, Terminal, Settings icon & Forge toggle */}
       <div className="flex shrink-0 items-center gap-1.5">
+        {/* IDE Code Viewer toggle */}
+        <GlassButton
+          variant="icon"
+          data-testid="topbar-editor-toggle"
+          onClick={() => setEditorOpen(!editorOpen)}
+          aria-pressed={editorOpen}
+          aria-label={t("ide.toggle_editor")}
+          title={t("ide.toggle_editor")}
+          className={
+            editorOpen
+              ? "hidden border-[#60A5FA]/45 bg-[#60A5FA]/15 text-[#93C5FD] lg:inline-flex"
+              : "hidden text-[#9CA3AF] lg:inline-flex"
+          }
+        >
+          <Code2 className="h-4 w-4" />
+        </GlassButton>
+
+        {/* IDE Terminal toggle */}
+        <GlassButton
+          variant="icon"
+          data-testid="topbar-terminal-toggle"
+          onClick={() => setTerminalOpen(!terminalOpen)}
+          aria-pressed={terminalOpen}
+          aria-label={t("ide.toggle_terminal")}
+          title={t("ide.toggle_terminal")}
+          className={
+            terminalOpen
+              ? "border-[#FF7A45]/45 bg-[#FF7A45]/15 text-[#FF9E6E]"
+              : "text-[#9CA3AF]"
+          }
+        >
+          <Terminal className="h-4 w-4" />
+        </GlassButton>
+
         {/* 4. Settings icon */}
         <GlassButton
           variant="icon"

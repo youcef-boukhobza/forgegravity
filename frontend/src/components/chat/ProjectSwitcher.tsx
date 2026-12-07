@@ -213,17 +213,17 @@ export function ProjectSwitcher() {
             <button
               type="button"
               title={activeProject?.path ?? t("projects.general_chat")}
-              className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[12.5px] text-[#D1D5DB] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08]"
+              className="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-white/10 bg-white/[0.04] px-2.5 text-[12.5px] leading-none text-[#D1D5DB] transition hover:border-[#FF7A45]/50 hover:bg-white/[0.08]"
             >
               {activeProject ? (
-                <Folder className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
+                <Folder className="h-4 w-4 shrink-0 text-[#FF9E6E]" />
               ) : (
-                <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
+                <MessageSquare className="h-4 w-4 shrink-0 text-[#FF9E6E]" />
               )}
-              <span className="max-w-[140px] truncate font-mono">
+              <span className="forge-btn-label max-w-[140px] truncate font-mono">
                 {activeProject ? activeProject.name : t("projects.general_chat_short")}
               </span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+              <ChevronDown className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
             </button>
           </Popover.Trigger>
 

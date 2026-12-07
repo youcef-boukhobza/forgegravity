@@ -50,6 +50,8 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
         chat_cols = {row[1] for row in chat_info}
         if chat_cols and "compressed_backup" not in chat_cols:
             conn.execute(text("ALTER TABLE chats ADD COLUMN compressed_backup TEXT"))
+        if chat_cols and "command_whitelist_json" not in chat_cols:
+            conn.execute(text("ALTER TABLE chats ADD COLUMN command_whitelist_json TEXT"))
         proj_id_col = next((row for row in chat_info if row[1] == "project_id"), None)
         if proj_id_col and proj_id_col[3] == 1:
             conn.execute(
@@ -61,6 +63,7 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
                         title VARCHAR NOT NULL,
                         model VARCHAR,
                         compressed_backup TEXT,
+                        command_whitelist_json TEXT,
                         created_at DATETIME NOT NULL,
                         updated_at DATETIME NOT NULL
                     )
@@ -69,8 +72,8 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             )
             conn.execute(
                 text(
-                    "INSERT INTO chats_new (id, project_id, title, model, compressed_backup, created_at, updated_at) "
-                    "SELECT id, project_id, title, model, compressed_backup, created_at, updated_at FROM chats"
+                    "INSERT INTO chats_new (id, project_id, title, model, compressed_backup, command_whitelist_json, created_at, updated_at) "
+                    "SELECT id, project_id, title, model, compressed_backup, NULL, created_at, updated_at FROM chats"
                 )
             )
             conn.execute(text("DROP TABLE chats"))
@@ -89,6 +92,7 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             "font_size": "medium",
             "language": "ar",
             "smart_forge_enabled": "true",
+            "command_whitelist_json": "[]",
             "hardware_profile_json": "",
             "last_hardware_check": "",
         }

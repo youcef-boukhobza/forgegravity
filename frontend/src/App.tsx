@@ -8,6 +8,7 @@ import { forgeWs } from "@/api/ws";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatView } from "@/components/chat/ChatView";
 import { TopBar } from "@/components/chat/TopBar";
+import { CodeViewerPanel } from "@/components/ide/CodeViewerPanel";
 import { MascotController } from "@/components/mascot/MascotController";
 import { OnboardingWizard } from "@/components/onboarding/OnboardingWizard";
 import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
@@ -47,6 +48,9 @@ function ForgeAppShell() {
     setAvailableModels,
     setWsConnected,
     setActiveCommandApproval,
+    setAgentStatus,
+    openEditorFile,
+    addTerminalEntry,
     setPinnedFiles,
     clearMessages,
     appendToken,
@@ -301,10 +305,12 @@ function ForgeAppShell() {
           if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
             break;
           }
+          setAgentStatus("idle", null);
           setActiveChatId(evt.chat_id);
           appendToken(evt.delta);
           break;
         case "tool_call":
+          setAgentStatus("idle", null);
           addToolCall({ callId: evt.call_id, name: evt.name, args: evt.args });
           break;
         case "approval_request":
@@ -330,8 +336,46 @@ function ForgeAppShell() {
             });
           }
           break;
-        case "tool_result":
+        case "tool_result": {
           resolveToolCall(evt.call_id, evt.result, evt.error);
+          if (
+            !evt.error &&
+            evt.path &&
+            (evt.tool_name === "create_file" ||
+              evt.tool_name === "write_file" ||
+              evt.tool_name === "edit_file")
+          ) {
+            const projId = useAppStore.getState().activeProject?.id;
+            if (projId) {
+              void api
+                .getProjectFile(projId, evt.path)
+                .then((fileData) => {
+                  openEditorFile({
+                    path: fileData.path,
+                    content: fileData.content,
+                    language: fileData.language,
+                  });
+                })
+                .catch(() => {});
+              void api
+                .getProjectFiles(projId)
+                .then((res) => setProjectFiles(res.files))
+                .catch(() => {});
+            }
+          }
+          break;
+        }
+        case "agent_status":
+          setAgentStatus(evt.status, evt.detail ?? null);
+          break;
+        case "terminal_output":
+          addTerminalEntry({
+            cmd: evt.cmd,
+            cwd: evt.cwd ?? ".",
+            stdout: evt.stdout,
+            stderr: evt.stderr,
+            returncode: evt.returncode,
+          });
           break;
         case "tool_parse_warning":
           toast.warning(t("chat.tool_parse_warning"));
@@ -348,12 +392,14 @@ function ForgeAppShell() {
           toast.warning(t("git.not_initialized"));
           break;
         case "error":
+          setAgentStatus("idle", null);
           appendErrorMessage(evt.message);
           break;
         case "done":
           if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
             break;
           }
+          setAgentStatus("idle", null);
           setActiveChatId(evt.chat_id);
           finishAssistantMessage(evt.snapshot_sha);
           void api
@@ -379,6 +425,10 @@ function ForgeAppShell() {
     setProjectHasGit,
     setGitWarningVisible,
     setActiveCommandApproval,
+    setAgentStatus,
+    openEditorFile,
+    addTerminalEntry,
+    setProjectFiles,
     setChats,
     appendToken,
     addToolCall,
@@ -412,6 +462,7 @@ function ForgeAppShell() {
           <div className="relative flex min-h-[calc(100vh-76px)] items-start gap-2">
             <ChatSidebar />
             <ChatView onOpenModelSettings={() => openSettings("models")} />
+            <CodeViewerPanel />
           </div>
           <MascotController onOpenSettings={() => openSettings("models")} />
           <ModelSettingsDialog

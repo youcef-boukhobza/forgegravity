@@ -113,9 +113,12 @@ export function HardwareCard({
           onClick={onRescan}
           disabled={refreshing}
           title={t("models.rescan_hw")}
+          className="shrink-0"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          <span className="hidden sm:inline">{t("models.rescan_hw")}</span>
+          <RefreshCw className={`h-4 w-4 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
+          <span className="forge-btn-label hidden whitespace-nowrap sm:inline">
+            {t("models.rescan_hw")}
+          </span>
         </GlassButton>
       </div>
     </div>
@@ -397,10 +400,10 @@ export function ModelPickerPanel({
               setShowManualCtx(true);
               window.setTimeout(() => ctxInputRef.current?.focus(), 60);
             }}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-[#9CA3AF] transition hover:bg-white/10 hover:text-white"
+            className="inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg px-2 py-1 text-[11.5px] leading-none text-[#9CA3AF] transition hover:bg-white/10 hover:text-white"
           >
-            <SlidersHorizontal className="h-3 w-3" />
-            <span>{t("models.edit_manual")}</span>
+            <SlidersHorizontal className="h-4 w-4 shrink-0" />
+            <span className="forge-btn-label whitespace-nowrap">{t("models.edit_manual")}</span>
           </button>
         </div>
       </div>
@@ -453,9 +456,10 @@ export function ModelPickerPanel({
           size="sm"
           onClick={() => void loadDiscovery(true)}
           disabled={refreshing}
+          className="shrink-0"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          <span>{t("models.refresh")}</span>
+          <RefreshCw className={`h-4 w-4 shrink-0 ${refreshing ? "animate-spin" : ""}`} />
+          <span className="forge-btn-label whitespace-nowrap">{t("models.refresh")}</span>
         </GlassButton>
       </div>
 

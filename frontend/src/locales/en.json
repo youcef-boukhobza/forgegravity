@@ -125,15 +125,24 @@
     "mention_empty": "No matching project files",
     "start_new_chat": "Start New Chat",
     "change_model": "Switch Model",
-    "use_tools_instead_of_printing": "Please use the file tools to create or edit files instead of printing full code here."
+    "use_tools_instead_of_printing": "Please use the file tools to create or edit files instead of printing full code here.",
+    "attached_files": "Attached files:",
+    "remove_attachment": "Remove {{name}}",
+    "attachment_truncated": "{{name}} was trimmed to 100 KB to fit context limits.",
+    "attachment_binary_skipped": "Skipped {{name}} because it appears to be a binary file.",
+    "attachment_read_failed": "Could not read {{name}}.",
+    "analyze_attachments_default": "Please review the attached files."
   },
   "tools": {
     "creating_file": "Creating {{path}}...",
-    "created_file": "Created {{path}} successfully",
+    "created_file": "Created {{path}}",
+    "created_file_lines": "Created {{path}} ({{lines}} lines)",
     "create_failed": "Failed to create {{path}}",
     "editing_file": "Editing {{path}}...",
-    "edited_file": "Edited {{path}} successfully",
-    "edit_failed": "Failed to edit {{path}}"
+    "edited_file": "Edited {{path}}",
+    "edited_file_lines": "Edited {{path}} ({{lines}} lines)",
+    "edit_failed": "Failed to edit {{path}}",
+    "view_in_editor": "View"
   },
   "smart_forge": {
     "selected": "Smart Forge: Selected {{model}} because {{reason}}.",
@@ -270,11 +279,36 @@
     "rejected_badge": "Rejected"
   },
   "approval": {
-    "run_title": "Confirm Command Execution",
+    "run_title": "Allow execution of the following command?",
+    "antigravity_title": "Allow execution of the following command?",
     "run_subtitle": "The agent requests running the following command inside your project:",
     "run_cwd": "Directory:",
     "run_btn": "Run",
-    "cancel_btn": "Cancel"
+    "cancel_btn": "Cancel",
+    "opt_allow_once": "Yes, allow this time",
+    "opt_allow_conversation": "Yes, and always allow in this conversation",
+    "opt_allow_global": "Yes, and always allow (globally)",
+    "opt_reject_reason": "No (tell the agent why)",
+    "reason_placeholder": "Tell the agent why or what to do instead...",
+    "skip_btn": "Skip",
+    "submit_btn": "Submit",
+    "shortcut_hint": "Shortcuts: 1–4 to select · Enter to submit · Esc to skip"
+  },
+  "ide": {
+    "tab_chats": "Chats",
+    "tab_files": "Files",
+    "explorer_empty": "Open a project to browse files.",
+    "explorer_search": "Filter files...",
+    "editor_title": "Code Viewer",
+    "editor_empty": "Select a file from the explorer or let the agent create/edit a file to inspect it here.",
+    "terminal_title": "Terminal",
+    "terminal_empty": "Live command output (stdout / stderr) from the agent will appear here.",
+    "terminal_clear": "Clear",
+    "toggle_editor": "Toggle Code Viewer",
+    "toggle_terminal": "Toggle Terminal",
+    "status_thinking": "Thinking...",
+    "status_waiting_permission": "Waiting for permission...",
+    "status_running_command": "Running command..."
   },
   "git": {
     "not_initialized": "Initialize Git first to enable automatic snapshots and Undo.",

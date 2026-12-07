@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
   [
-    "inline-flex items-center justify-center gap-2 font-medium select-none cursor-pointer",
+    "inline-flex items-center justify-center gap-2 whitespace-nowrap leading-none font-medium select-none cursor-pointer",
     "transition-all duration-200 ease-[cubic-bezier(0.4,0,0.2,1)]",
     "hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98]",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF7A45] focus-visible:ring-offset-2 focus-visible:ring-offset-[#08090F]",

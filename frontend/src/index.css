@@ -45,7 +45,7 @@ html,
 body,
 #root {
   min-height: 100%;
-  background-color: #08090F;
+  background-color: #0A0E17;
   color: #E8EAED;
   font-family: var(--font-sans);
   font-size: var(--forge-font-size, 14px);
@@ -202,5 +202,22 @@ progress.forge-vram-progress::-moz-progress-bar {
   background: var(--progress-fill);
   border-radius: 999px;
   transition: inline-size 0.25s ease;
+}
+
+/* Precise vertical centering for button labels alongside icons (modern-web-guidance) */
+.forge-btn-label {
+  text-box: trim-both cap alphabetic;
+}
+
+/* Single-row ARIA tab indicator per modern-web-guidance tabs guide */
+[role="tab"] {
+  position: relative;
+}
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px 0;
+  border-block-end: 2px solid #FF7A45;
+  border-radius: 999px;
 }
 

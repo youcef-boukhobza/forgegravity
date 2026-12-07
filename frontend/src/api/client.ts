@@ -196,6 +196,14 @@ export const api = {
       `/api/projects/${projectId}/files${qs}`
     );
   },
+  getProjectFile: (projectId: number, path: string) =>
+    apiFetch<{
+      project_id: number;
+      path: string;
+      content: string;
+      language: string;
+      truncated: boolean;
+    }>(`/api/projects/${projectId}/file?path=${encodeURIComponent(path)}`),
   listChats: (project_id?: number | null) =>
     apiFetch<ChatSummary[]>(
       project_id === null

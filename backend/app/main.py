@@ -15,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 
 from app.agent.git_snapshots import has_git_repo
-from app.agent.loop import run_react_loop
+from app.agent.loop import normalize_command, run_react_loop
 from app.config import settings as app_settings
-from app.db import get_engine, get_setting, init_db
+from app.db import get_engine, get_setting, init_db, set_setting
 from app.models import Chat, ChatFile, Message, ModelCache, Project, utc_now
 from app.ollama_client import OllamaClient
 from app.routes.api import router as api_router
@@ -64,9 +64,34 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         chat_id = int(data.get("chat_id") or 0)
         text = str(data.get("text") or "").strip()
         requested_model = str(data.get("model") or "").strip()
-        if not text:
+
+        raw_attachments = data.get("attachments") or []
+        attachments: list[dict[str, Any]] = []
+        if isinstance(raw_attachments, list):
+            for item in raw_attachments:
+                if not isinstance(item, dict):
+                    continue
+                raw_name = str(item.get("name") or "").strip()
+                if not raw_name:
+                    continue
+                safe_name = Path(raw_name).name or raw_name[:128]
+                content_str = str(item.get("content") or "")
+                encoded = content_str.encode("utf-8", errors="replace")
+                if len(encoded) > app_settings.max_file_bytes:
+                    content_str = encoded[: app_settings.max_file_bytes].decode("utf-8", errors="replace")
+                attachments.append(
+                    {
+                        "name": safe_name,
+                        "content": content_str,
+                        "size": min(len(encoded), app_settings.max_file_bytes),
+                    }
+                )
+
+        if not text and not attachments:
             await emit({"type": "error", "message": "Message text cannot be empty."})
             return
+        if not text and attachments:
+            text = "Analyze attached files: " + ", ".join(a["name"] for a in attachments)
 
         general_chat = bool(data.get("general_chat", False))
 
@@ -138,6 +163,19 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             cached_supports_tools: bool | None = (
                 bool(cached_model.supports_tools) if cached_model is not None else None
             )
+            try:
+                global_whitelist = json.loads(get_setting(session, "command_whitelist_json", "[]") or "[]")
+            except json.JSONDecodeError:
+                global_whitelist = []
+            try:
+                chat_whitelist = json.loads(chat.command_whitelist_json or "[]")
+            except json.JSONDecodeError:
+                chat_whitelist = []
+            merged_whitelist = [
+                str(x).strip()
+                for x in [*(global_whitelist or []), *(chat_whitelist or [])]
+                if str(x).strip()
+            ]
 
             project_root = Path(project.path) if project is not None else Path.cwd()
 
@@ -254,6 +292,36 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             finally:
                 pending_approvals.pop(request_id, None)
 
+        async def on_command_whitelist_add(norm_cmd: str, scope: str) -> None:
+            cleaned = normalize_command(norm_cmd)
+            if not cleaned:
+                return
+            with Session(get_engine()) as wl_session:
+                if scope == "global":
+                    try:
+                        existing = json.loads(
+                            get_setting(wl_session, "command_whitelist_json", "[]") or "[]"
+                        )
+                    except json.JSONDecodeError:
+                        existing = []
+                    items = [str(x).strip() for x in (existing if isinstance(existing, list) else []) if str(x).strip()]
+                    if cleaned not in items:
+                        items.append(cleaned)
+                        set_setting(wl_session, "command_whitelist_json", json.dumps(items))
+                elif scope == "conversation":
+                    db_chat = wl_session.get(Chat, chat_id)
+                    if db_chat is not None:
+                        try:
+                            existing = json.loads(db_chat.command_whitelist_json or "[]")
+                        except json.JSONDecodeError:
+                            existing = []
+                        items = [str(x).strip() for x in (existing if isinstance(existing, list) else []) if str(x).strip()]
+                        if cleaned not in items:
+                            items.append(cleaned)
+                            db_chat.command_whitelist_json = json.dumps(items)
+                            wl_session.add(db_chat)
+                            wl_session.commit()
+
         async def _run() -> None:
             try:
                 generated = await run_react_loop(
@@ -272,6 +340,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     turn_number=turn_number,
                     supports_native_tools=supports_native_tools,
                     pinned_files=pinned_files,
+                    attachments=attachments,
+                    command_whitelist=merged_whitelist,
+                    on_command_whitelist_add=on_command_whitelist_add,
                     enable_tools=not general_chat,
                 )
                 with Session(get_engine()) as save_session:
@@ -293,9 +364,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         db_chat.updated_at = utc_now()
                     save_session.commit()
             except asyncio.CancelledError:
+                await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
                 await emit({"type": "mascot_state", "state": "idle"})
                 await emit({"type": "done", "chat_id": chat_id})
             except Exception as exc:
+                await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
                 await emit({"type": "mascot_state", "state": "confused"})
                 await emit({"type": "error", "message": f"Agent error: {exc}"})
                 await emit({"type": "done", "chat_id": chat_id})
@@ -325,6 +398,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         fut.set_result(
                             {
                                 "decision": str(raw.get("decision") or "reject"),
+                                "scope": str(raw.get("scope") or "once"),
+                                "reason": str(raw.get("reason") or ""),
                                 "edited_content": raw.get("edited_content"),
                             }
                         )

@@ -360,22 +360,79 @@ def parse_fallback_tool_calls_with_status(text: str) -> tuple[list[dict[str, Any
                 return [{"name": tool_name, "arguments": args_dict}], False
         return [], True
 
-    # 4. Raw JSON object with "name" and "arguments" anywhere in text
+    # 4. Raw JSON object(s) with "name" and "arguments" anywhere in text
     if '"name"' in stripped and '"arguments"' in stripped:
         attempted_tool = True
         decoder = json.JSONDecoder()
-        for match in re.finditer(r"\{", stripped):
+        pos = 0
+        while pos < len(stripped):
+            brace_idx = stripped.find("{", pos)
+            if brace_idx < 0:
+                break
             try:
-                obj, _ = decoder.raw_decode(stripped[match.start():])
+                obj, rel_end = decoder.raw_decode(stripped[brace_idx:])
             except json.JSONDecodeError:
+                pos = brace_idx + 1
                 continue
             item = _normalize_tool_dict(obj)
             if item:
                 parsed.append(item)
-                return parsed, False
+                pos = brace_idx + rel_end
+            else:
+                pos = brace_idx + 1
+        if parsed:
+            return parsed, False
         return [], True
 
     return [], attempted_tool
+
+
+def _strip_tool_call_blocks(text: str) -> str:
+    """Remove raw <tool_call>, fenced JSON tool calls, ReAct Action lines, and tool JSON payloads."""
+    if not text:
+        return ""
+
+    cleaned = re.sub(r"<tool_call>[\s\S]*?(?:</tool_call>|$)", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r"Action\s*:\s*[A-Za-z0-9_-]+\s*(?:\r?\n)+\s*(?:Action\s+)?Input\s*:\s*\{[\s\S]*?\}",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+    def _strip_fence(match: re.Match[str]) -> str:
+        inner = match.group(1).strip()
+        if '"name"' in inner and '"arguments"' in inner:
+            return ""
+        return match.group(0)
+
+    cleaned = re.sub(r"```(?:json)?\s*([\s\S]*?)\s*```", _strip_fence, cleaned, flags=re.IGNORECASE)
+
+    # Strip balanced JSON objects containing "name" and "arguments"
+    decoder = json.JSONDecoder()
+    out_parts: list[str] = []
+    pos = 0
+    while pos < len(cleaned):
+        brace_idx = cleaned.find("{", pos)
+        if brace_idx < 0:
+            out_parts.append(cleaned[pos:])
+            break
+        out_parts.append(cleaned[pos:brace_idx])
+        try:
+            obj, rel_end = decoder.raw_decode(cleaned[brace_idx:])
+        except json.JSONDecodeError:
+            out_parts.append("{")
+            pos = brace_idx + 1
+            continue
+        if isinstance(obj, dict) and ("name" in obj and ("arguments" in obj or "args" in obj)):
+            pos = brace_idx + rel_end
+        else:
+            out_parts.append(cleaned[brace_idx : brace_idx + rel_end])
+            pos = brace_idx + rel_end
+
+    result = "".join(out_parts)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip()
 
 
 def _parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
@@ -419,6 +476,29 @@ def _extract_chunk_fields(chunk: Any) -> tuple[str, list[dict[str, Any]]]:
     return delta, parsed_calls
 
 
+def normalize_command(cmd: str) -> str:
+    return " ".join(cmd.strip().split())
+
+
+def is_command_whitelisted(cmd: str, whitelist: set[str] | list[str] | None) -> bool:
+    if not whitelist:
+        return False
+    norm_cmd = normalize_command(cmd)
+    if not norm_cmd:
+        return False
+    for entry in whitelist:
+        norm_entry = normalize_command(str(entry))
+        if not norm_entry:
+            continue
+        if norm_entry == norm_cmd:
+            return True
+        if norm_entry.endswith("*"):
+            prefix = norm_entry[:-1].rstrip()
+            if prefix and (norm_cmd == prefix or norm_cmd.startswith(prefix + " ")):
+                return True
+    return False
+
+
 async def run_react_loop(
     *,
     chat_id: int,
@@ -436,6 +516,9 @@ async def run_react_loop(
     turn_number: int = 1,
     supports_native_tools: bool = True,
     pinned_files: list[dict[str, str]] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
+    command_whitelist: list[str] | set[str] | None = None,
+    on_command_whitelist_add: Callable[[str, str], Awaitable[None]] | None = None,
     enable_tools: bool = True,
 ) -> list[dict[str, Any]]:
     """Run up to 20 ReAct iterations, streaming tokens, approvals, and tool calls over WebSocket.
@@ -443,12 +526,29 @@ async def run_react_loop(
     Supports native Ollama `tools`, text-based tool calling, or tool-free General Chat mode.
     Returns the list of newly generated assistant/tool messages to persist.
     """
+    attachments_section = ""
+    if attachments:
+        att_blocks: list[str] = []
+        for att in attachments:
+            att_name = str(att.get("name") or "").strip()
+            att_content = str(att.get("content") or "")
+            if not att_name:
+                continue
+            raw_bytes = att_content.encode("utf-8", errors="replace")
+            truncated_note = ""
+            if len(raw_bytes) > settings.max_file_bytes:
+                att_content = raw_bytes[: settings.max_file_bytes].decode("utf-8", errors="replace")
+                truncated_note = " [truncated to 100 KB]"
+            att_blocks.append(f"### Attached file: {att_name}{truncated_note}\n```\n{att_content}\n```")
+        if att_blocks:
+            attachments_section = "\n\nUser-attached files:\n" + "\n\n".join(att_blocks)
+
     if not enable_tools:
         tool_mode = "general"
         base_prompt = GENERAL_CHAT_SYSTEM_PROMPT
         ollama_tools: list[dict[str, Any]] | None = None
         pinned_section = ""
-        system_content = base_prompt
+        system_content = f"{base_prompt}{attachments_section}"
     else:
         tool_mode, tool_spec = get_tools_for_model(model, supports_native_tools)
         base_prompt = str(tool_spec) if tool_mode == "text_based" else SYSTEM_PROMPT
@@ -465,7 +565,7 @@ async def run_react_loop(
             ]
             if blocks:
                 pinned_section = "\n\nPinned project files:\n" + "\n\n".join(blocks)
-        system_content = f"{base_prompt}\n\nProject root: {project_root.name}{pinned_section}"
+        system_content = f"{base_prompt}\n\nProject root: {project_root.name}{pinned_section}{attachments_section}"
 
     messages: list[dict[str, Any]] = [
         {
@@ -478,9 +578,16 @@ async def run_react_loop(
     generated_messages: list[dict[str, Any]] = []
     had_tool_success = False
     did_nudge_code = False
+    last_tool_signature: str | None = None
+    executed_write_signatures: set[str] = set()
     turn_snapshot_sha: str | None = None
     git_warning_sent = False
     mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "ask"
+    active_whitelist: set[str] = {
+        normalize_command(str(item))
+        for item in (command_whitelist or ())
+        if str(item).strip()
+    }
 
     async def _ensure_turn_snapshot() -> str | None:
         nonlocal turn_snapshot_sha, git_warning_sent
@@ -521,10 +628,11 @@ async def run_react_loop(
             break
 
         await emit({"type": "mascot_state", "state": "thinking"})
+        await emit({"type": "agent_status", "chat_id": chat_id, "status": "thinking"})
 
         assistant_text_parts: list[str] = []
         pending_text_parts: list[str] = []
-        flushed_text = False
+        hold_mode = False
         collected_tool_calls: list[dict[str, Any]] = []
 
         async for chunk in ollama_client.chat_stream(
@@ -539,47 +647,48 @@ async def run_react_loop(
             delta, chunk_calls = _extract_chunk_fields(chunk)
             if delta:
                 assistant_text_parts.append(delta)
-                if not flushed_text:
-                    pending_text_parts.append(delta)
-                    preview = "".join(pending_text_parts).lstrip()
-                    if preview:
-                        could_be_fallback = (
-                            preview[0] in "{<`"
-                            or preview.lower().startswith("action")
-                            or "action"[: len(preview)].lower() == preview.lower()
-                        )
-                        still_plausible = True
-                        if preview.startswith("<") and len(preview) >= 11 and not preview.lower().startswith("<tool_call>"):
-                            still_plausible = False
-                        elif (
-                            len(preview) > 260
-                            and '"name"' not in preview
-                            and "<tool_call>" not in preview.lower()
-                            and "action:" not in preview.lower()
-                        ):
-                            still_plausible = False
-
-                        if not could_be_fallback or not still_plausible:
-                            await emit({"type": "token", "chat_id": chat_id, "delta": "".join(pending_text_parts)})
-                            pending_text_parts.clear()
-                            flushed_text = True
-                else:
+                if not enable_tools:
                     await emit({"type": "token", "chat_id": chat_id, "delta": delta})
+                elif hold_mode:
+                    pending_text_parts.append(delta)
+                else:
+                    # Check if this chunk starts a potential JSON/XML/Markdown tool payload
+                    trig_candidates = [
+                        idx
+                        for idx in (
+                            delta.find("{"),
+                            delta.find("<"),
+                            delta.find("`"),
+                            delta.lower().find("action:"),
+                        )
+                        if idx >= 0
+                    ]
+                    if trig_candidates or '"name"' in delta or '"arguments"' in delta:
+                        trig_idx = min(trig_candidates) if trig_candidates else 0
+                        safe_prefix = delta[:trig_idx]
+                        if safe_prefix:
+                            await emit({"type": "token", "chat_id": chat_id, "delta": safe_prefix})
+                        hold_mode = True
+                        pending_text_parts.append(delta[trig_idx:])
+                    else:
+                        await emit({"type": "token", "chat_id": chat_id, "delta": delta})
             if chunk_calls and enable_tools:
                 collected_tool_calls.extend(chunk_calls)
 
         raw_assistant_content = "".join(assistant_text_parts)
-        assistant_content = raw_assistant_content
+        assistant_content = _strip_tool_call_blocks(raw_assistant_content) if enable_tools else raw_assistant_content
 
-        if enable_tools and not collected_tool_calls and assistant_content:
-            fallback_calls, invalid_parse = parse_fallback_tool_calls_with_status(assistant_content)
+        invalid_parse = False
+        if enable_tools and not collected_tool_calls and raw_assistant_content:
+            fallback_calls, invalid_parse = parse_fallback_tool_calls_with_status(raw_assistant_content)
             if fallback_calls:
                 collected_tool_calls.extend(fallback_calls)
-                assistant_content = ""
                 pending_text_parts.clear()
             elif invalid_parse:
                 if pending_text_parts:
-                    await emit({"type": "token", "chat_id": chat_id, "delta": "".join(pending_text_parts)})
+                    safe_tail = _strip_tool_call_blocks("".join(pending_text_parts))
+                    if safe_tail:
+                        await emit({"type": "token", "chat_id": chat_id, "delta": safe_tail})
                     pending_text_parts.clear()
                 await emit(
                     {
@@ -598,7 +707,9 @@ async def run_react_loop(
                 break
 
         if pending_text_parts:
-            await emit({"type": "token", "chat_id": chat_id, "delta": "".join(pending_text_parts)})
+            safe_tail = _strip_tool_call_blocks("".join(pending_text_parts)) if enable_tools else "".join(pending_text_parts)
+            if safe_tail and not collected_tool_calls:
+                await emit({"type": "token", "chat_id": chat_id, "delta": safe_tail})
             pending_text_parts.clear()
 
         if not collected_tool_calls:
@@ -662,6 +773,24 @@ async def run_react_loop(
             tool_name = tc["name"]
             tool_args = tc["arguments"]
 
+            sig = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, ensure_ascii=False)}"
+            is_write_op = tool_name in ("create_file", "write_file", "edit_file")
+            if sig == last_tool_signature or (is_write_op and sig in executed_write_signatures):
+                guard_msg = "You already did this. Proceed to the next step."
+                if tool_mode == "text_based":
+                    messages.append({"role": "user", "content": guard_msg})
+                else:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "content": guard_msg,
+                            "tool_call_id": call_id,
+                            "tool_mode": tool_mode,
+                        }
+                    )
+                continue
+            last_tool_signature = sig
+
             await emit({"type": "mascot_state", "state": "working"})
             await emit(
                 {
@@ -692,6 +821,14 @@ async def run_react_loop(
                         )
                         and request_approval is not None
                     ):
+                        await emit(
+                            {
+                                "type": "agent_status",
+                                "chat_id": chat_id,
+                                "status": "waiting_permission",
+                                "detail": path,
+                            }
+                        )
                         decision_payload = await request_approval(
                             {
                                 "call_id": call_id,
@@ -705,7 +842,12 @@ async def run_react_loop(
                         )
                         decision = str(decision_payload.get("decision") or "reject").lower()
                         if decision != "apply":
-                            reject_msg = f"User rejected the edit to {path!r}."
+                            reason = str(decision_payload.get("reason") or "").strip()
+                            reject_msg = (
+                                f"User rejected the edit to {path!r}. Reason: {reason}"
+                                if reason
+                                else f"User rejected the edit to {path!r}."
+                            )
                             await emit(
                                 {
                                     "type": "tool_result",
@@ -761,6 +903,14 @@ async def run_react_loop(
                         )
                         and request_approval is not None
                     ):
+                        await emit(
+                            {
+                                "type": "agent_status",
+                                "chat_id": chat_id,
+                                "status": "waiting_permission",
+                                "detail": path,
+                            }
+                        )
                         decision_payload = await request_approval(
                             {
                                 "call_id": call_id,
@@ -774,7 +924,12 @@ async def run_react_loop(
                         )
                         decision = str(decision_payload.get("decision") or "reject").lower()
                         if decision != "apply":
-                            reject_msg = f"User rejected {tool_name} on {path!r}."
+                            reason = str(decision_payload.get("reason") or "").strip()
+                            reject_msg = (
+                                f"User rejected {tool_name} on {path!r}. Reason: {reason}"
+                                if reason
+                                else f"User rejected {tool_name} on {path!r}."
+                            )
                             await emit(
                                 {
                                     "type": "tool_result",
@@ -806,8 +961,10 @@ async def run_react_loop(
                     if not work_dir.exists() or not work_dir.is_dir():
                         raise ToolExecutionError(f"Working directory does not exist: {cwd!r}")
 
+                    whitelisted = is_command_whitelisted(cmd, active_whitelist)
                     if (
-                        should_request_approval(
+                        not whitelisted
+                        and should_request_approval(
                             "run_command",
                             mode,
                             smart_approval,
@@ -815,6 +972,14 @@ async def run_react_loop(
                         )
                         and request_approval is not None
                     ):
+                        await emit(
+                            {
+                                "type": "agent_status",
+                                "chat_id": chat_id,
+                                "status": "waiting_permission",
+                                "detail": cmd,
+                            }
+                        )
                         decision_payload = await request_approval(
                             {
                                 "call_id": call_id,
@@ -825,8 +990,21 @@ async def run_react_loop(
                             }
                         )
                         decision = str(decision_payload.get("decision") or "reject").lower()
-                        if decision not in ("apply", "run"):
-                            reject_msg = f"User rejected running command: {cmd!r}."
+                        scope = str(decision_payload.get("scope") or "once").lower()
+                        reason = str(decision_payload.get("reason") or "").strip()
+                        if decision not in ("apply", "run", "allow", "yes"):
+                            if reason:
+                                reject_msg = (
+                                    f"User rejected running command {cmd!r}. "
+                                    f"Reason from user: {reason}. Adjust your plan accordingly."
+                                )
+                            elif decision == "skip":
+                                reject_msg = (
+                                    f"User skipped running command {cmd!r}. "
+                                    "Proceed without executing this command or suggest an alternative."
+                                )
+                            else:
+                                reject_msg = f"User rejected running command: {cmd!r}."
                             await emit(
                                 {
                                     "type": "tool_result",
@@ -837,8 +1015,33 @@ async def run_react_loop(
                             )
                             _append_tool_outcome(tool_name, call_id, f"Rejected: {reject_msg}")
                             continue
+                        if scope in ("conversation", "global"):
+                            norm_cmd = normalize_command(cmd)
+                            if norm_cmd:
+                                active_whitelist.add(norm_cmd)
+                            if on_command_whitelist_add is not None:
+                                await on_command_whitelist_add(norm_cmd, scope)
 
+                    await emit(
+                        {
+                            "type": "agent_status",
+                            "chat_id": chat_id,
+                            "status": "running_command",
+                            "detail": cmd,
+                        }
+                    )
                     cmd_result = await asyncio.to_thread(run_command, project_root, cmd, cwd, 60.0)
+                    await emit(
+                        {
+                            "type": "terminal_output",
+                            "chat_id": chat_id,
+                            "cmd": cmd,
+                            "cwd": cwd,
+                            "stdout": cmd_result.get("stdout", ""),
+                            "stderr": cmd_result.get("stderr", ""),
+                            "returncode": cmd_result.get("returncode", 0),
+                        }
+                    )
                     result_str = json.dumps(cmd_result, indent=2, ensure_ascii=False)
                 else:
                     result = await asyncio.to_thread(
@@ -851,14 +1054,18 @@ async def run_react_loop(
                     )
 
                 had_tool_success = True
-                await emit(
-                    {
-                        "type": "tool_result",
-                        "call_id": call_id,
-                        "result": result_str,
-                        "error": None,
-                    }
-                )
+                if tool_name in ("edit_file", "create_file", "write_file"):
+                    executed_write_signatures.add(sig)
+                tool_event: dict[str, Any] = {
+                    "type": "tool_result",
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                    "result": result_str,
+                    "error": None,
+                }
+                if tool_name in ("edit_file", "create_file", "write_file"):
+                    tool_event["path"] = str(tool_args.get("path", ""))
+                await emit(tool_event)
                 _append_tool_outcome(tool_name, call_id, result_str)
             except (ToolExecutionError, KeyError, TypeError) as exc:
                 err_msg = str(exc)
@@ -880,6 +1087,7 @@ async def run_react_loop(
                 break
 
     is_cancelled = bool(cancel_event and cancel_event.is_set())
+    await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
     await emit({"type": "mascot_state", "state": "idle" if is_cancelled else ("happy" if had_tool_success else "idle")})
     await emit(
         {

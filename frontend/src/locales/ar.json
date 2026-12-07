@@ -125,15 +125,24 @@
     "mention_empty": "لا توجد ملفات مطابقة",
     "start_new_chat": "بدء محادثة جديدة",
     "change_model": "تغيير النموذج",
-    "use_tools_instead_of_printing": "الرجاء استخدام الأدوات لإنشاء الملفات بدلاً من طباعتها هنا."
+    "use_tools_instead_of_printing": "الرجاء استخدام الأدوات لإنشاء الملفات بدلاً من طباعتها هنا.",
+    "attached_files": "ملفات مرفقة:",
+    "remove_attachment": "إزالة {{name}}",
+    "attachment_truncated": "تم اقتصاص {{name}} إلى 100 كيلوبايت لتجنب تجاوز السياق.",
+    "attachment_binary_skipped": "تم تجاهل {{name}} لأنه ملف ثنائي غير نصي.",
+    "attachment_read_failed": "تعذر قراءة الملف {{name}}.",
+    "analyze_attachments_default": "يرجى تحليل الملفات المرفقة."
   },
   "tools": {
     "creating_file": "جاري إنشاء الملف {{path}}...",
-    "created_file": "تم إنشاء {{path}} بنجاح",
+    "created_file": "أنشأ {{path}}",
+    "created_file_lines": "أنشأ {{path}} ({{lines}} سطراً)",
     "create_failed": "تعذر إنشاء الملف {{path}}",
     "editing_file": "جاري تعديل الملف {{path}}...",
-    "edited_file": "تم تعديل {{path}} بنجاح",
-    "edit_failed": "تعذر تعديل الملف {{path}}"
+    "edited_file": "عدّل {{path}}",
+    "edited_file_lines": "عدّل {{path}} ({{lines}} سطراً)",
+    "edit_failed": "تعذر تعديل الملف {{path}}",
+    "view_in_editor": "عرض"
   },
   "smart_forge": {
     "selected": "Smart Forge: تم اختيار {{model}} لأن {{reason}}.",
@@ -270,11 +279,36 @@
     "rejected_badge": "مرفوض"
   },
   "approval": {
-    "run_title": "تأكيد تشغيل أمر",
+    "run_title": "هل تسمح بتنفيذ الأمر التالي؟",
+    "antigravity_title": "Allow execution of the following command?",
     "run_subtitle": "يطلب الوكيل تنفيذ الأمر التالي داخل مساحة عمل المشروع:",
     "run_cwd": "المجلد:",
     "run_btn": "تشغيل",
-    "cancel_btn": "إلغاء"
+    "cancel_btn": "إلغاء",
+    "opt_allow_once": "نعم، اسمح هذه المرة فقط",
+    "opt_allow_conversation": "نعم، واسمح دائماً في هذه المحادثة",
+    "opt_allow_global": "نعم، واسمح دائماً (على مستوى التطبيق)",
+    "opt_reject_reason": "لا (أخبر الوكيل بالسبب)",
+    "reason_placeholder": "اكتب سبب الرفض أو التعديل الذي تريده من الوكيل...",
+    "skip_btn": "تخطي",
+    "submit_btn": "تأكيد",
+    "shortcut_hint": "الاختصارات: 1–4 للاختيار · Enter للتأكيد · Esc للتخطي"
+  },
+  "ide": {
+    "tab_chats": "المحادثات",
+    "tab_files": "الملفات",
+    "explorer_empty": "افتح مشروعاً لاستعراض شجرة الملفات.",
+    "explorer_search": "تصفية الملفات...",
+    "editor_title": "محرر الأكواد",
+    "editor_empty": "اختر ملفاً من شجرة الملفات أو اطلب من الوكيل إنشاء/تعديل ملف لعرضه هنا.",
+    "terminal_title": "الطرفية",
+    "terminal_empty": "ستظهر هنا مخرجات الأوامر (stdout / stderr) التي ينفذها الوكيل.",
+    "terminal_clear": "مسح",
+    "toggle_editor": "محرر الأكواد",
+    "toggle_terminal": "الطرفية",
+    "status_thinking": "جاري التفكير...",
+    "status_waiting_permission": "بانتظار الإذن...",
+    "status_running_command": "جاري تنفيذ الأمر..."
   },
   "git": {
     "not_initialized": "قم بتهيئة Git أولاً لتفعيل اللقطات التلقائية وزر التراجع.",

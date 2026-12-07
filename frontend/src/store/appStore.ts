@@ -70,10 +70,37 @@ export interface ToolCallEntry {
   diffApproval?: DiffApprovalEntry;
 }
 
+export interface AttachedFileItem {
+  name: string;
+  content: string;
+  size: number;
+  truncated?: boolean;
+}
+
+export type AgentLiveStatus = "idle" | "thinking" | "waiting_permission" | "running_command";
+
+export interface EditorFileTab {
+  path: string;
+  content: string;
+  language: string;
+  loading?: boolean;
+}
+
+export interface TerminalEntry {
+  id: string;
+  cmd: string;
+  cwd: string;
+  stdout: string;
+  stderr: string;
+  returncode: number;
+  timestamp: string;
+}
+
 export interface ChatMessageItem {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  attachments?: Array<{ name: string; size: number }>;
   toolCalls?: ToolCallEntry[];
   isStreaming?: boolean;
   isError?: boolean;
@@ -115,6 +142,13 @@ interface AppStoreState {
   wsConnected: boolean;
   isStreaming: boolean;
   messages: ChatMessageItem[];
+  agentStatus: AgentLiveStatus;
+  agentStatusDetail: string | null;
+  editorOpen: boolean;
+  openEditorFiles: EditorFileTab[];
+  activeEditorPath: string | null;
+  terminalOpen: boolean;
+  terminalEntries: TerminalEntry[];
 
   // Mascot state
   mascotMood: MascotMood;
@@ -170,8 +204,16 @@ interface AppStoreState {
   setMessages: (messages: ChatMessageItem[]) => void;
   setWsConnected: (connected: boolean) => void;
   setIsStreaming: (streaming: boolean) => void;
+  setAgentStatus: (status: AgentLiveStatus, detail?: string | null) => void;
+  setEditorOpen: (open: boolean) => void;
+  openEditorFile: (tab: EditorFileTab) => void;
+  closeEditorTab: (path: string) => void;
+  setActiveEditorPath: (path: string | null) => void;
+  setTerminalOpen: (open: boolean) => void;
+  addTerminalEntry: (entry: Omit<TerminalEntry, "id" | "timestamp">) => void;
+  clearTerminal: () => void;
 
-  addUserMessage: (text: string) => void;
+  addUserMessage: (text: string, attachments?: Array<{ name: string; size: number }>) => void;
   addSystemMessage: (text: string) => void;
   startAssistantMessage: () => void;
   appendToken: (delta: string) => void;
@@ -255,6 +297,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     wsConnected: false,
     isStreaming: false,
     messages: [],
+    agentStatus: "idle",
+    agentStatusDetail: null,
+    editorOpen: false,
+    openEditorFiles: [],
+    activeEditorPath: null,
+    terminalOpen: false,
+    terminalEntries: [],
 
     mascotMood: !enabled ? "hidden" : !firstVisitDone ? "wave" : "peek",
     mascotEnabled: enabled,
@@ -329,12 +378,61 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setMessages: (messages) => set({ messages, isStreaming: false }),
     setWsConnected: (wsConnected) => set({ wsConnected }),
     setIsStreaming: (isStreaming) => set({ isStreaming }),
+    setAgentStatus: (agentStatus, detail = null) => set({ agentStatus, agentStatusDetail: detail }),
+    setEditorOpen: (editorOpen) => set({ editorOpen }),
+    openEditorFile: (tab) =>
+      set((s) => {
+        const idx = s.openEditorFiles.findIndex((f) => f.path === tab.path);
+        const nextTabs =
+          idx >= 0
+            ? s.openEditorFiles.map((f, i) => (i === idx ? tab : f))
+            : [...s.openEditorFiles, tab];
+        return {
+          openEditorFiles: nextTabs,
+          activeEditorPath: tab.path,
+          editorOpen: true,
+        };
+      }),
+    closeEditorTab: (path) =>
+      set((s) => {
+        const remaining = s.openEditorFiles.filter((f) => f.path !== path);
+        const nextActive =
+          s.activeEditorPath === path
+            ? remaining.length > 0
+              ? remaining[remaining.length - 1].path
+              : null
+            : s.activeEditorPath;
+        return {
+          openEditorFiles: remaining,
+          activeEditorPath: nextActive,
+        };
+      }),
+    setActiveEditorPath: (activeEditorPath) => set({ activeEditorPath }),
+    setTerminalOpen: (terminalOpen) => set({ terminalOpen }),
+    addTerminalEntry: (entry) =>
+      set((s) => ({
+        terminalOpen: true,
+        terminalEntries: [
+          ...s.terminalEntries.slice(-49),
+          {
+            ...entry,
+            id: `term_${Date.now()}_${Math.random()}`,
+            timestamp: new Date().toLocaleTimeString(),
+          },
+        ],
+      })),
+    clearTerminal: () => set({ terminalEntries: [] }),
 
-    addUserMessage: (text) =>
+    addUserMessage: (text, attachments) =>
       set((s) => ({
         messages: [
           ...s.messages,
-          { id: `u_${Date.now()}_${Math.random()}`, role: "user", content: text },
+          {
+            id: `u_${Date.now()}_${Math.random()}`,
+            role: "user",
+            content: text,
+            ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          },
         ],
       })),
 

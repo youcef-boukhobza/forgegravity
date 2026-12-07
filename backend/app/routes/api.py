@@ -37,6 +37,18 @@ class OnboardingCompleteRequest(BaseModel):
     language: str = "ar"
 
 
+def _load_json_list(raw: str) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
 class SettingsUpdateRequest(BaseModel):
     ollama_url: str | None = None
     selected_model: str | None = None
@@ -52,6 +64,7 @@ class SettingsUpdateRequest(BaseModel):
     smart_forge_enabled: bool | None = None
     theme: str | None = None
     font_size: str | None = None
+    command_whitelist: list[str] | None = None
 
 
 class ProjectOpenRequest(BaseModel):
@@ -268,10 +281,7 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
         "font_size": get_setting(session, "font_size", "medium"),
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
-        "approval_mode": get_setting(session, "approval_mode", "auto"),
-        "smart_approval": get_setting(session, "smart_approval", "true") == "true",
-        "theme": get_setting(session, "theme", "dark"),
-        "font_size": get_setting(session, "font_size", "medium"),
+        "command_whitelist": _load_json_list(get_setting(session, "command_whitelist_json", "[]")),
         "hardware_profile": hw.to_dict(),
         "last_hardware_check": get_setting(session, "last_hardware_check", ""),
         "mascot": {
@@ -319,6 +329,9 @@ def update_settings(
         if fs not in _VALID_FONT_SIZES:
             raise HTTPException(status_code=400, detail="Invalid font_size; expected small, medium, or large.")
         set_setting(session, "font_size", fs)
+    if payload.command_whitelist is not None:
+        cleaned = [" ".join(str(x).strip().split()) for x in payload.command_whitelist if str(x).strip()]
+        set_setting(session, "command_whitelist_json", json.dumps(list(dict.fromkeys(cleaned))))
 
     mascot = session.get(MascotState, 1)
     if mascot is None:
@@ -397,6 +410,59 @@ def list_project_files_endpoint(
         raise HTTPException(status_code=404, detail="Project not found.")
     files = list_project_files(Path(proj.path), query=q, limit=min(max(1, limit), 500))
     return {"project_id": project_id, "files": files}
+
+
+_EXT_LANGUAGE_MAP = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".json": "json",
+    ".html": "html",
+    ".css": "css",
+    ".scss": "scss",
+    ".md": "markdown",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".toml": "ini",
+    ".sh": "shell",
+    ".ps1": "powershell",
+    ".sql": "sql",
+    ".rs": "rust",
+    ".go": "go",
+}
+
+
+@router.get("/projects/{project_id}/file")
+def read_project_file_endpoint(
+    project_id: int,
+    path: str,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    proj = session.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    root = Path(proj.path).resolve()
+    try:
+        resolved = resolve_project_path(root, path)
+    except SecurityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(status_code=404, detail="File not found.")
+    raw = resolved.read_bytes()
+    max_bytes = 256 * 1024
+    truncated = len(raw) > max_bytes
+    content = raw[:max_bytes].decode("utf-8", errors="replace")
+    rel = resolved.relative_to(root).as_posix()
+    lang = _EXT_LANGUAGE_MAP.get(resolved.suffix.lower(), "plaintext")
+    return {
+        "project_id": project_id,
+        "path": rel,
+        "content": content,
+        "language": lang,
+        "truncated": truncated,
+    }
 
 
 @router.post("/projects")
@@ -686,6 +752,18 @@ async def compress_chat_conversation(
         "compressed": True,
         "summary": summary,
         "message_count": len(recent) + 1,
+    }
+
+
+@router.get("/chats/{chat_id}/whitelist")
+def get_chat_whitelist(chat_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    return {
+        "chat_id": chat_id,
+        "conversation_whitelist": _load_json_list(chat.command_whitelist_json or "[]"),
+        "global_whitelist": _load_json_list(get_setting(session, "command_whitelist_json", "[]")),
     }
 
 

@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import {
   AlertTriangle,
   CheckSquare,
+  FolderTree,
   MessageSquare,
   PanelLeftClose,
   Plus,
@@ -13,6 +14,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, type BackendMessage, type ChatSummary } from "@/api/client";
+import { FileExplorer } from "@/components/ide/FileExplorer";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
 import { useAppStore, type ChatMessageItem, type ToolCallEntry } from "@/store/appStore";
@@ -133,6 +135,7 @@ export function ChatSidebar() {
     clearMessages,
   } = useAppStore();
 
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [confirmTarget, setConfirmTarget] = useState<
@@ -326,18 +329,58 @@ export function ChatSidebar() {
           </GlassButton>
         </div>
 
-        {/* Search input */}
-        <div className="relative mt-3">
-          <Search className="pointer-events-none absolute top-1/2 start-3 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t("sidebar.search_placeholder")}
-            aria-label={t("sidebar.search_placeholder")}
-            className="h-9 w-full rounded-xl border border-white/10 bg-white/[0.04] ps-8 pe-3 text-[12.5px] text-[#E8EAED] placeholder:text-[#6B7280] outline-none transition focus:border-[#FF7A45]/60"
-          />
+        {/* IDE Sidebar Tabs: Chats | File Explorer */}
+        <div
+          role="tablist"
+          aria-label={t("sidebar.title")}
+          className="mt-2.5 grid grid-cols-2 border-b border-white/10"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="sidebar-tab-chats"
+            aria-selected={sidebarTab === "chats"}
+            onClick={() => setSidebarTab("chats")}
+            className={`inline-flex cursor-pointer items-center justify-center gap-1.5 py-2 text-[12px] font-medium whitespace-nowrap transition ${
+              sidebarTab === "chats" ? "text-white" : "text-[#9CA3AF] hover:text-[#E8EAED]"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#FF9E6E]" />
+            <span className="forge-btn-label">{t("ide.tab_chats")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="sidebar-tab-files"
+            aria-selected={sidebarTab === "files"}
+            onClick={() => setSidebarTab("files")}
+            className={`inline-flex cursor-pointer items-center justify-center gap-1.5 py-2 text-[12px] font-medium whitespace-nowrap transition ${
+              sidebarTab === "files" ? "text-white" : "text-[#9CA3AF] hover:text-[#E8EAED]"
+            }`}
+          >
+            <FolderTree className="h-3.5 w-3.5 shrink-0 text-[#60A5FA]" />
+            <span className="forge-btn-label">{t("ide.tab_files")}</span>
+          </button>
         </div>
+
+        {sidebarTab === "files" ? (
+          <div className="mt-3 flex min-h-0 flex-1 flex-col">
+            <FileExplorer />
+          </div>
+        ) : (
+          <>
+            {/* Search input */}
+            <div className="relative mt-3">
+              <Search className="pointer-events-none absolute top-1/2 start-3 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t("sidebar.search_placeholder")}
+                aria-label={t("sidebar.search_placeholder")}
+                className="h-9 w-full rounded-xl border border-white/10 bg-white/[0.04] ps-8 pe-3 text-[12.5px] text-[#E8EAED] placeholder:text-[#6B7280] outline-none transition focus:border-[#FF7A45]/60"
+              />
+            </div>
 
         {/* Multi-select controls */}
         {filteredChats.length > 0 && (
@@ -446,6 +489,8 @@ export function ChatSidebar() {
             })
           )}
         </div>
+          </>
+        )}
       </aside>
 
       {/* Delete confirmation modal using native <dialog> */}

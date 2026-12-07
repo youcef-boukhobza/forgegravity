@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Brain, Check, CheckCircle2, Copy, Flame, RotateCcw, User } from "lucide-react";
+import { AlertTriangle, Brain, Check, CheckCircle2, Copy, Flame, Paperclip, RotateCcw, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp } from "@/lib/motion";
+import { stripRawToolJson } from "@/lib/sanitizeToolText";
 import { useAppStore, type ChatMessageItem } from "@/store/appStore";
 
 interface MessageBubbleProps {
@@ -131,9 +132,26 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     return (
       <motion.div {...fadeUp} className="flex justify-end">
         <div className="glass-surface flex max-w-[82%] items-start gap-2.5 !rounded-2xl px-4 py-3">
-          <p dir="auto" className="whitespace-pre-wrap break-words text-[14px] text-[#E8EAED]">
-            {message.content}
-          </p>
+          <div className="min-w-0 space-y-2">
+            {message.attachments && message.attachments.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {message.attachments.map((att) => (
+                  <span
+                    key={att.name}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#60A5FA]/35 bg-[#60A5FA]/12 px-2.5 py-0.5 font-mono text-[11px] text-[#BFDBFE]"
+                  >
+                    <Paperclip className="h-3 w-3 shrink-0" />
+                    <span dir="ltr" className="max-w-[180px] truncate">
+                      {att.name}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
+            <p dir="auto" className="whitespace-pre-wrap break-words text-[14px] text-[#E8EAED]">
+              {message.content}
+            </p>
+          </div>
           <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-[#9CA3AF]">
             <User className="h-3.5 w-3.5" />
           </span>
@@ -141,6 +159,11 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       </motion.div>
     );
   }
+
+  const displayAssistantContent =
+    message.role === "assistant" && !message.isError
+      ? stripRawToolJson(message.content)
+      : message.content;
 
   return (
     <motion.div {...fadeUp} className="flex items-start gap-3">
@@ -150,14 +173,14 @@ export function MessageBubble({ message }: MessageBubbleProps) {
 
       <div className="min-w-0 flex-1 space-y-2.5">
         {message.toolCalls && message.toolCalls.length > 0 && (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {message.toolCalls.map((tc) => (
               <ToolCallCard key={tc.callId} toolCall={tc} />
             ))}
           </div>
         )}
 
-        {(message.content || message.isStreaming) && (
+        {(displayAssistantContent || (message.isStreaming && (!message.toolCalls || message.toolCalls.length === 0))) && (
           <div
             className={`glass-surface !rounded-2xl px-4 py-3 ${
               message.isError ? "border-[#F87171]/40 bg-[#F87171]/10" : ""
@@ -167,11 +190,11 @@ export function MessageBubble({ message }: MessageBubbleProps) {
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
                 <div className="min-w-0 flex-1">
-                  <RichContent text={message.content} isStreaming={message.isStreaming} />
+                  <RichContent text={displayAssistantContent} isStreaming={message.isStreaming} />
                 </div>
               </div>
             ) : (
-              <RichContent text={message.content} isStreaming={message.isStreaming} />
+              <RichContent text={displayAssistantContent} isStreaming={message.isStreaming} />
             )}
           </div>
         )}

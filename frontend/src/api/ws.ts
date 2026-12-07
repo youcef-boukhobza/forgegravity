@@ -9,7 +9,7 @@ export type WsIncomingEvent =
       args: Record<string, unknown>;
       tool_mode?: "native" | "text_based";
     }
-  | { type: "tool_result"; call_id: string; result: string | null; error: string | null }
+  | { type: "tool_result"; call_id: string; tool_name?: string; path?: string; result: string | null; error: string | null }
   | { type: "tool_parse_warning"; chat_id: number; message: string }
   | {
       type: "approval_request";
@@ -28,6 +28,21 @@ export type WsIncomingEvent =
   | { type: "snapshot"; chat_id: number; sha: string }
   | { type: "git_warning"; chat_id: number; message: string }
   | { type: "mascot_state"; state: string }
+  | {
+      type: "agent_status";
+      chat_id: number;
+      status: "idle" | "thinking" | "waiting_permission" | "running_command";
+      detail?: string;
+    }
+  | {
+      type: "terminal_output";
+      chat_id: number;
+      cmd: string;
+      cwd?: string;
+      stdout: string;
+      stderr: string;
+      returncode: number;
+    }
   | { type: "error"; message: string }
   | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" | "general" }
   | {

@@ -30,6 +30,7 @@ class Chat(SQLModel, table=True):
     title: str = "New Chat"
     model: Optional[str] = None
     compressed_backup: Optional[str] = None
+    command_whitelist_json: Optional[str] = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 

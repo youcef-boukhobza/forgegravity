@@ -18,10 +18,21 @@ import { api } from "@/api/client";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fuzzyFilter } from "@/lib/fuzzy";
 import { scaleIn } from "@/lib/motion";
-import { type ApprovalMode, useAppStore } from "@/store/appStore";
+import { type AttachedFileItem, type ApprovalMode, useAppStore } from "@/store/appStore";
+
+const MAX_ATTACHMENT_BYTES = 100 * 1024; // 100 KB per attached file
+
+function readFileAsText(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("File read error"));
+    reader.readAsText(file, "utf-8");
+  });
+}
 
 interface ChatInputProps {
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments: AttachedFileItem[]) => void;
   onCancel: () => void;
   isStreaming: boolean;
   disabled?: boolean;
@@ -41,10 +52,12 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
   } = useAppStore();
 
   const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<AttachedFileItem[]>([]);
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [approvalMenuOpen, setApprovalMenuOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isGeneralChat = activeProject === null;
 
@@ -99,13 +112,69 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
     }
   };
 
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+
+    const loaded: AttachedFileItem[] = [];
+    for (const file of files) {
+      const truncated = file.size > MAX_ATTACHMENT_BYTES;
+      const slice = truncated ? file.slice(0, MAX_ATTACHMENT_BYTES) : file;
+      try {
+        const content = await readFileAsText(slice);
+        if (content.includes("\u0000")) {
+          toast.warning(t("chat.attachment_binary_skipped", { name: file.name }));
+          continue;
+        }
+        if (truncated) {
+          toast.warning(t("chat.attachment_truncated", { name: file.name }));
+        }
+        loaded.push({
+          name: file.name,
+          content,
+          size: Math.min(file.size, MAX_ATTACHMENT_BYTES),
+          truncated,
+        });
+      } catch {
+        toast.error(t("chat.attachment_read_failed", { name: file.name }));
+      }
+    }
+
+    if (loaded.length > 0) {
+      setAttachments((prev) => {
+        const byName = new Map(prev.map((item) => [item.name, item]));
+        for (const item of loaded) {
+          byName.set(item.name, item);
+        }
+        return Array.from(byName.values());
+      });
+      textareaRef.current?.focus();
+    }
+  };
+
+  const removeAttachment = (name: string) => {
+    setAttachments((prev) => prev.filter((item) => item.name !== name));
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || isStreaming || disabled) return;
-    onSend(trimmed);
+    if ((!trimmed && attachments.length === 0) || isStreaming || disabled) return;
+    const outgoingAttachments = attachments;
+    onSend(trimmed, outgoingAttachments);
     setText("");
+    setAttachments([]);
   };
+
+  const canSend = text.trim().length > 0 || attachments.length > 0;
+
+  const approvalBadgeClass =
+    approvalMode === "yolo"
+      ? "border-[#F87171]/40 bg-[#F87171]/12 text-[#FCA5A5] hover:border-[#F87171]/65 hover:bg-[#F87171]/20"
+      : approvalMode === "auto"
+        ? "border-[#FF7A45]/35 bg-[#FF7A45]/10 text-[#FFB088] hover:border-[#FF7A45]/60 hover:bg-[#FF7A45]/18"
+        : "border-[#60A5FA]/35 bg-[#60A5FA]/10 text-[#93C5FD] hover:border-[#60A5FA]/60 hover:bg-[#60A5FA]/18";
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (mentionMatch !== null && mentionCandidates.length > 0) {
@@ -179,8 +248,44 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
         <form
           ref={formRef}
           onSubmit={handleSubmit}
-          className="glass-elevated flex flex-col gap-2 p-3 !rounded-2xl transition focus-within:border-[#FF7A45]/45"
+          className="glass-elevated flex flex-col gap-2 !rounded-[28px] px-4 py-3 transition-all duration-200 focus-within:border-[#FF7A45]/60 focus-within:shadow-[0_0_26px_-4px_rgba(255,122,69,0.38)]"
         >
+          <input
+            type="file"
+            multiple
+            className="hidden"
+            ref={fileInputRef}
+            onChange={(e) => void handleFileUpload(e)}
+          />
+
+          {attachments.length > 0 && (
+            <div data-testid="attached-files-chips" className="flex flex-wrap items-center gap-1.5 px-1">
+              <span className="text-[11px] text-[#9CA3AF]">{t("chat.attached_files")}</span>
+              {attachments.map((att) => (
+                <span
+                  key={att.name}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#60A5FA]/35 bg-[#60A5FA]/12 px-2.5 py-0.5 font-mono text-[11px] text-[#BFDBFE]"
+                >
+                  <Paperclip className="h-3 w-3 shrink-0" />
+                  <span dir="ltr" className="max-w-[180px] truncate">
+                    {att.name}
+                  </span>
+                  <span className="text-[10px] text-[#93C5FD]/80">
+                    ({Math.max(1, Math.round(att.size / 1024))} KB)
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t("chat.remove_attachment", { name: att.name })}
+                    onClick={() => removeAttachment(att.name)}
+                    className="inline-flex cursor-pointer items-center justify-center rounded-full p-0.5 hover:bg-white/15"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {!isGeneralChat && pinnedFiles.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-1">
               <span className="text-[11px] text-[#9CA3AF]">{t("chat.pinned_files")}</span>
@@ -226,32 +331,33 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
             className="forge-textarea resize-none bg-transparent px-1.5 py-1 text-[14px] text-[#E8EAED] placeholder:text-[#6B7280] focus:outline-none"
           />
 
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1">
+              <GlassButton
+                variant="ghost"
+                size="icon"
+                data-testid="attach-file-button"
+                aria-label={t("chat.attach_file")}
+                title={t("chat.attach_file")}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 w-8 rounded-lg"
+              >
+                <Paperclip className="h-4 w-4 shrink-0" />
+              </GlassButton>
               {!isGeneralChat && (
-                <>
-                  <GlassButton
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t("chat.attach_file")}
-                    onClick={() => toast.info(t("chat.attachments_soon"))}
-                    className="h-8 w-8 rounded-lg"
-                  >
-                    <Paperclip className="h-4 w-4" />
-                  </GlassButton>
-                  <GlassButton
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t("chat.mention_file")}
-                    onClick={() => {
-                      setText((prev) => (prev.endsWith(" ") || !prev ? `${prev}@` : `${prev} @`));
-                      textareaRef.current?.focus();
-                    }}
-                    className="h-8 w-8 rounded-lg"
-                  >
-                    <AtSign className="h-4 w-4" />
-                  </GlassButton>
-                </>
+                <GlassButton
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("chat.mention_file")}
+                  title={t("chat.mention_file")}
+                  onClick={() => {
+                    setText((prev) => (prev.endsWith(" ") || !prev ? `${prev}@` : `${prev} @`));
+                    textareaRef.current?.focus();
+                  }}
+                  className="h-8 w-8 rounded-lg"
+                >
+                  <AtSign className="h-4 w-4 shrink-0" />
+                </GlassButton>
               )}
             </div>
 
@@ -264,15 +370,13 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
                     data-testid="chat-input-approval-trigger"
                     title={t(`topbar.approval_${approvalMode}_tooltip`)}
                     aria-label={`${t("topbar.approval_mode_label")}: ${t(`topbar.approval_${approvalMode}`)}`}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] px-2 text-[11.5px] text-[#9CA3AF] transition hover:border-[#FF7A45]/40 hover:bg-white/[0.07] hover:text-[#E8EAED]"
+                    className={`inline-flex h-8 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-md border px-3 text-[12px] leading-none font-medium transition-colors duration-200 ${approvalBadgeClass}`}
                   >
-                    <ShieldCheck
-                      className={`h-3.5 w-3.5 ${
-                        approvalMode === "yolo" ? "text-[#FCA5A5]" : "text-[#FF9E6E]"
-                      }`}
-                    />
-                    <span>{t(`topbar.approval_${approvalMode}`)}</span>
-                    <ChevronDown className="h-3 w-3 opacity-70" />
+                    <ShieldCheck className="h-4 w-4 shrink-0" />
+                    <span className="forge-btn-label whitespace-nowrap">
+                      {t(`topbar.approval_${approvalMode}`)}
+                    </span>
+                    <ChevronDown className="h-4 w-4 shrink-0 opacity-75" />
                   </button>
                 </Popover.Trigger>
 
@@ -316,14 +420,14 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
                       size="sm"
                       onClick={onCancel}
                       aria-label={t("chat.stop")}
-                      className="border-[#F87171]/40 text-[#F87171] hover:bg-[#F87171]/15"
+                      className="!rounded-full border-[#F87171]/40 px-4 text-[#F87171] hover:bg-[#F87171]/15"
                     >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                      <span>{t("chat.stop")}</span>
+                      <Square className="h-4 w-4 shrink-0 fill-current" />
+                      <span className="forge-btn-label whitespace-nowrap">{t("chat.stop")}</span>
                     </GlassButton>
                   </motion.div>
                 ) : (
-                  text.trim().length > 0 && (
+                  canSend && (
                     <motion.div key="send" {...scaleIn}>
                       <GlassButton
                         type="submit"
@@ -331,9 +435,10 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
                         size="sm"
                         disabled={disabled}
                         aria-label={t("chat.send")}
+                        className="!rounded-full px-4"
                       >
-                        <span>{t("chat.send")}</span>
-                        <ArrowUp className="h-3.5 w-3.5" />
+                        <span className="forge-btn-label whitespace-nowrap">{t("chat.send")}</span>
+                        <ArrowUp className="h-4 w-4 shrink-0" />
                       </GlassButton>
                     </motion.div>
                   )
