@@ -63,6 +63,7 @@ export interface ProjectInfo {
   path: string;
   last_opened: string;
   default_model: string | null;
+  has_git?: boolean;
 }
 
 export interface OnboardingState {
@@ -72,6 +73,7 @@ export interface OnboardingState {
   context_length: number;
   language: "ar" | "en" | "fr";
   smart_forge_enabled: boolean;
+  approval_mode?: "ask" | "auto" | "yolo";
   mascot: {
     first_visit_done: boolean;
     enabled: boolean;
@@ -96,6 +98,7 @@ export interface BackendMessage {
   content: string;
   tool_calls_json: string | null;
   tool_call_id: string | null;
+  snapshot_sha?: string | null;
   created_at: string;
 }
 
@@ -181,4 +184,16 @@ export const api = {
     }),
   getChatMessages: (chatId: number) =>
     apiFetch<BackendMessage[]>(`/api/chats/${chatId}/messages`),
+  getProjectGitStatus: (projectId: number) =>
+    apiFetch<{ project_id: number; has_git: boolean }>(`/api/projects/${projectId}/git-status`),
+  initProjectGit: (projectId: number) =>
+    apiFetch<{ ok: boolean; has_git: boolean; sha: string | null }>(
+      `/api/projects/${projectId}/git-init`,
+      { method: "POST" }
+    ),
+  undoChatSnapshot: (chatId: number, sha: string) =>
+    apiFetch<{ ok: boolean; sha: string }>(`/api/chats/${chatId}/undo`, {
+      method: "POST",
+      body: JSON.stringify({ sha }),
+    }),
 };

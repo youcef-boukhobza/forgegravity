@@ -42,6 +42,7 @@ class Message(SQLModel, table=True):
     content: str = ""
     tool_calls_json: Optional[str] = None
     tool_call_id: Optional[str] = None
+    snapshot_sha: Optional[str] = None
     created_at: datetime = Field(default_factory=utc_now)
 
 

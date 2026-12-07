@@ -11,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Sparkles,
   Zap,
 } from "lucide-react";
@@ -18,7 +19,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import { GlassButton } from "@/components/ui/GlassButton";
-import { useAppStore } from "@/store/appStore";
+import { type ApprovalMode, useAppStore } from "@/store/appStore";
 
 interface TopBarProps {
   onOpenSetup: () => void;
@@ -34,12 +35,14 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
     selectedModel,
     availableModels,
     smartForgeEnabled,
+    approvalMode,
     sidebarOpen,
     wsConnected,
     hardwareProfile,
     isStreaming,
     setSidebarOpen,
     setSmartForgeEnabled,
+    setApprovalMode,
     setConfig,
     setActiveChatModel,
     clearMessages,
@@ -106,6 +109,23 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
       // local state already updated
     }
   };
+
+  const handleApprovalModeChange = async (mode: ApprovalMode) => {
+    if (mode === approvalMode) return;
+    setApprovalMode(mode);
+    try {
+      await api.updateSettings({ approval_mode: mode });
+      toast.success(t("topbar.approval_updated", { mode: t(`topbar.approval_${mode}`) }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
+    }
+  };
+
+  const approvalOptions: Array<{ mode: ApprovalMode; labelKey: string; tipKey: string }> = [
+    { mode: "ask", labelKey: "topbar.approval_ask", tipKey: "topbar.approval_ask_tooltip" },
+    { mode: "auto", labelKey: "topbar.approval_auto", tipKey: "topbar.approval_auto_tooltip" },
+    { mode: "yolo", labelKey: "topbar.approval_yolo", tipKey: "topbar.approval_yolo_tooltip" },
+  ];
 
   return (
     <header className="glass-surface sticky top-0 z-30 mx-3 mt-3 flex min-h-14 flex-wrap items-center justify-between gap-2 px-3 py-2 !rounded-2xl sm:px-4">
@@ -233,7 +253,37 @@ export function TopBar({ onOpenSetup, onOpenModelSettings }: TopBarProps) {
         </GlassButton>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {/* Approval mode 3-way pill (ask / auto / yolo) */}
+        <div
+          role="group"
+          aria-label={t("topbar.approval_mode_label")}
+          className="flex items-center gap-0.5 rounded-full border border-white/10 bg-white/[0.04] p-0.5 text-[11.5px]"
+        >
+          <ShieldCheck className="ms-2 me-1 h-3.5 w-3.5 text-[#FF9E6E]" />
+          {approvalOptions.map((opt) => {
+            const active = approvalMode === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                title={t(opt.tipKey)}
+                aria-pressed={active}
+                onClick={() => void handleApprovalModeChange(opt.mode)}
+                className={`cursor-pointer rounded-full px-2.5 py-1 font-medium transition ${
+                  active
+                    ? opt.mode === "yolo"
+                      ? "bg-[#F87171]/25 text-[#FCA5A5] shadow-[0_0_10px_rgba(248,113,113,0.3)]"
+                      : "bg-[#FF7A45] text-[#08090F] shadow-[0_0_10px_rgba(255,122,69,0.4)]"
+                    : "text-[#9CA3AF] hover:text-white"
+                }`}
+              >
+                {t(opt.labelKey)}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Smart Forge toggle switch */}
         <label
           title={t("topbar.smart_forge_tooltip")}

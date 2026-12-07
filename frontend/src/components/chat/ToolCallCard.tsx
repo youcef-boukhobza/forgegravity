@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, ChevronDown, Loader2, Terminal, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { DiffViewer } from "@/components/chat/DiffViewer";
 import type { ToolCallEntry } from "@/store/appStore";
 
 interface ToolCallCardProps {
@@ -57,6 +58,12 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
           }`}
         />
       </button>
+
+      {toolCall.diffApproval && (
+        <div className="border-t border-white/[0.08] p-2.5">
+          <DiffViewer entry={toolCall.diffApproval} />
+        </div>
+      )}
 
       <AnimatePresence initial={false}>
         {expanded && (

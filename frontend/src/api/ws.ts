@@ -4,10 +4,26 @@ export type WsIncomingEvent =
   | { type: "token"; chat_id: number; delta: string }
   | { type: "tool_call"; call_id: string; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; call_id: string; result: string | null; error: string | null }
+  | {
+      type: "approval_request";
+      chat_id: number;
+      request_id: string;
+      call_id: string;
+      tool_name: string;
+      args: Record<string, unknown>;
+      path?: string;
+      diff?: string;
+      old_content?: string;
+      new_content?: string;
+      cmd?: string;
+      cwd?: string;
+    }
+  | { type: "snapshot"; chat_id: number; sha: string }
+  | { type: "git_warning"; chat_id: number; message: string }
   | { type: "mascot_state"; state: string }
   | { type: "error"; message: string }
-  | { type: "done"; chat_id: number }
-  | { type: "chat_meta"; chat_id: number; title: string; model: string | null }
+  | { type: "done"; chat_id: number; snapshot_sha?: string | null }
+  | { type: "chat_meta"; chat_id: number; title: string; model: string | null; has_git?: boolean }
   | { type: "project_switched"; project_id: number };
 
 export class ForgeWebSocket {

@@ -39,6 +39,14 @@
     "reset_context": "Reset Context",
     "smart_forge": "Smart Forge",
     "smart_forge_tooltip": "Smart routing: picks the strongest coding model for code tasks and the fastest lightweight model for general questions",
+    "approval_mode_label": "Approval",
+    "approval_ask": "Ask",
+    "approval_auto": "Auto",
+    "approval_yolo": "YOLO",
+    "approval_ask_tooltip": "Ask for confirmation before editing files or running commands",
+    "approval_auto_tooltip": "Auto-apply file edits, still ask before running commands",
+    "approval_yolo_tooltip": "Auto-approve all file edits and commands",
+    "approval_updated": "Approval mode set to {{mode}}",
     "toggle_sidebar": "Toggle chat sidebar",
     "cpu_only": "CPU only · {{ram}} GB RAM",
     "gpu_summary": "{{gpu}} · {{vram}} GB VRAM ({{free}} GB free)",
@@ -185,6 +193,33 @@
     "save_failed": "Failed to save settings",
     "backend_unreachable": "Could not reach backend",
     "smart_route_failed": "Smart routing unavailable, using current model",
-    "no_tool_model_available": "No tool-capable model available! Pull qwen2.5-coder:7b."
+    "no_tool_model_available": "No tool-capable model available! Pull qwen2.5-coder:7b.",
+    "generic": "Unexpected error"
+  },
+  "diff": {
+    "pending_edit": "Proposed Edit",
+    "inline": "Inline",
+    "split": "Side-by-side",
+    "apply": "Apply",
+    "reject": "Reject",
+    "manual_edit": "Manual Edit",
+    "cancel_manual_edit": "Cancel Manual Edit",
+    "applied_badge": "Applied ✓",
+    "rejected_badge": "Rejected"
+  },
+  "approval": {
+    "run_title": "Confirm Command Execution",
+    "run_subtitle": "The agent requests running the following command inside your project:",
+    "run_cwd": "Directory:",
+    "run_btn": "Run",
+    "cancel_btn": "Cancel"
+  },
+  "git": {
+    "not_initialized": "Initialize Git first to enable automatic snapshots and Undo.",
+    "init_button": "Initialize Git",
+    "init_success": "Git initialized successfully",
+    "undo_button": "↩ Undo",
+    "undo_done": "Reverted ✓",
+    "undo_success": "Restored workspace to snapshot {{sha}}"
   }
 }

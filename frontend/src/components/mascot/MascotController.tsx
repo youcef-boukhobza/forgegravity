@@ -4,11 +4,12 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Eye, EyeOff, Info, RotateCcw, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { forgeWs } from "@/api/ws";
 import { Forge } from "@/components/mascot/Forge";
 import { SpeechBubble } from "@/components/mascot/SpeechBubble";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp, scaleIn, spring } from "@/lib/motion";
-import { useAppStore } from "@/store/appStore";
+import { type MascotMood, useAppStore } from "@/store/appStore";
 
 interface MascotControllerProps {
   onOpenSettings?: () => void;
@@ -51,6 +52,79 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
     const id = window.setTimeout(() => setMascotBubble(null), 4000);
     return () => window.clearTimeout(id);
   }, [mascotBubble, setMascotBubble]);
+
+  // Bind mascot moods directly to WebSocket lifecycle events
+  useEffect(() => {
+    let settleTimer: number | null = null;
+    const clearSettle = () => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    };
+    const schedulePeek = (delayMs: number) => {
+      clearSettle();
+      settleTimer = window.setTimeout(() => {
+        const cur = useAppStore.getState();
+        if (cur.mascotEnabled && !cur.isStreaming) {
+          cur.setMascotMood("peek");
+        }
+      }, delayMs);
+    };
+
+    const unsub = forgeWs.onEvent((evt) => {
+      switch (evt.type) {
+        case "token":
+          clearSettle();
+          setMascotMood("thinking");
+          break;
+        case "tool_call":
+          clearSettle();
+          setMascotMood("working");
+          break;
+        case "tool_result":
+          if (evt.error) {
+            setMascotMood("confused");
+            schedulePeek(2600);
+          } else {
+            setMascotMood("happy");
+            schedulePeek(2200);
+          }
+          break;
+        case "error":
+          setMascotMood("confused");
+          schedulePeek(2800);
+          break;
+        case "mascot_state": {
+          const mood = evt.state as MascotMood;
+          clearSettle();
+          if (mood === "idle") {
+            setMascotMood("peek");
+          } else {
+            setMascotMood(mood);
+            if (mood === "happy" || mood === "confused") {
+              schedulePeek(2200);
+            }
+          }
+          break;
+        }
+        case "done": {
+          const curMood = useAppStore.getState().mascotMood;
+          if (curMood === "thinking" || curMood === "working") {
+            setMascotMood("peek");
+          } else if (curMood === "happy" || curMood === "confused") {
+            schedulePeek(2200);
+          }
+          break;
+        }
+      }
+    });
+
+    return () => {
+      clearSettle();
+      unsub();
+    };
+  }, [setMascotMood]);
 
   if (!mascotEnabled) {
     return (
@@ -143,6 +217,16 @@ export function MascotController({ onOpenSettings }: MascotControllerProps) {
                   type="button"
                   aria-label={t("mascot.interact_aria")}
                   onClick={() => setPopoverOpen((v) => !v)}
+                  onMouseEnter={() => {
+                    if (useAppStore.getState().mascotMood === "peek") {
+                      setMascotMood("laughing");
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    if (useAppStore.getState().mascotMood === "laughing") {
+                      setMascotMood("peek");
+                    }
+                  }}
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.96 }}
                   transition={spring}

@@ -10,13 +10,22 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from app.agent.prompts import READ_ONLY_TOOL_SCHEMAS, SYSTEM_PROMPT
-from app.agent.tools import ToolExecutionError, execute_read_only_tool
+from app.agent.git_snapshots import create_git_snapshot, has_git_repo
+from app.agent.prompts import AGENT_TOOL_SCHEMAS, SYSTEM_PROMPT
+from app.agent.tools import (
+    ToolExecutionError,
+    edit_file,
+    execute_read_only_tool,
+    preview_edit_file_details,
+    run_command,
+)
 from app.config import settings
 from app.ollama_client import OllamaClient
 from app.recommender import OllamaModelInfo, RecommendedModel, parse_params
+from app.security import SecurityError, resolve_project_path, validate_command
 
 EmitFn = Callable[[dict[str, Any]], Awaitable[None]]
+ApprovalFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _CODING_KEYWORDS = (
     "fix",
@@ -112,7 +121,7 @@ def smart_route(
     return eligible[0]["name"], "general"
 
 
-_KNOWN_TOOL_NAMES = {"list_dir", "read_file", "search_files"}
+_KNOWN_TOOL_NAMES = {"list_dir", "read_file", "search_files", "edit_file", "run_command"}
 
 
 def _parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
@@ -198,8 +207,11 @@ async def run_react_loop(
     history: list[dict[str, Any]],
     emit: EmitFn,
     cancel_event: asyncio.Event | None = None,
+    approval_mode: str = "ask",
+    request_approval: ApprovalFn | None = None,
+    turn_number: int = 1,
 ) -> list[dict[str, Any]]:
-    """Run up to 20 ReAct iterations, streaming tokens and tool calls over WebSocket.
+    """Run up to 20 ReAct iterations, streaming tokens, approvals, and tool calls over WebSocket.
 
     Returns the list of newly generated assistant/tool messages to persist.
     """
@@ -210,6 +222,30 @@ async def run_react_loop(
     ]
     generated_messages: list[dict[str, Any]] = []
     had_tool_success = False
+    turn_snapshot_sha: str | None = None
+    git_warning_sent = False
+    mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "ask"
+
+    async def _ensure_turn_snapshot() -> str | None:
+        nonlocal turn_snapshot_sha, git_warning_sent
+        if turn_snapshot_sha is not None:
+            return turn_snapshot_sha
+        if not has_git_repo(project_root):
+            if not git_warning_sent:
+                git_warning_sent = True
+                await emit(
+                    {
+                        "type": "git_warning",
+                        "chat_id": chat_id,
+                        "message": "Git repository is not initialized.",
+                    }
+                )
+            return None
+        sha = await asyncio.to_thread(create_git_snapshot, project_root, chat_id, turn_number)
+        if sha:
+            turn_snapshot_sha = sha
+            await emit({"type": "snapshot", "chat_id": chat_id, "sha": sha})
+        return turn_snapshot_sha
 
     for _iteration in range(settings.max_agent_iterations):
         if cancel_event and cancel_event.is_set():
@@ -225,7 +261,7 @@ async def run_react_loop(
         async for chunk in ollama_client.chat_stream(
             model=model,
             messages=messages,
-            tools=READ_ONLY_TOOL_SCHEMAS,
+            tools=AGENT_TOOL_SCHEMAS,
             context_length=context_length,
         ):
             if cancel_event and cancel_event.is_set():
@@ -306,12 +342,109 @@ async def run_react_loop(
             )
 
             try:
-                result = await asyncio.to_thread(
-                    execute_read_only_tool, project_root, tool_name, tool_args
-                )
-                result_str = (
-                    result if isinstance(result, str) else json.dumps(result, indent=2, ensure_ascii=False)
-                )
+                if tool_name == "edit_file":
+                    path = str(tool_args["path"])
+                    old_text = str(tool_args["old_text"])
+                    new_text = str(tool_args["new_text"])
+                    preview = await asyncio.to_thread(
+                        preview_edit_file_details, project_root, path, old_text, new_text
+                    )
+                    edited_content: str | None = None
+                    if mode == "ask" and request_approval is not None:
+                        decision_payload = await request_approval(
+                            {
+                                "call_id": call_id,
+                                "tool_name": "edit_file",
+                                "args": tool_args,
+                                "path": path,
+                                "diff": preview["diff"],
+                                "old_content": preview["old_content"],
+                                "new_content": preview["new_content"],
+                            }
+                        )
+                        decision = str(decision_payload.get("decision") or "reject").lower()
+                        if decision != "apply":
+                            reject_msg = f"User rejected the edit to {path!r}."
+                            await emit(
+                                {
+                                    "type": "tool_result",
+                                    "call_id": call_id,
+                                    "result": None,
+                                    "error": reject_msg,
+                                }
+                            )
+                            tool_msg = {
+                                "role": "tool",
+                                "content": f"Rejected: {reject_msg}",
+                                "tool_call_id": call_id,
+                            }
+                            messages.append(tool_msg)
+                            generated_messages.append(tool_msg)
+                            continue
+                        raw_edited = decision_payload.get("edited_content")
+                        if isinstance(raw_edited, str):
+                            edited_content = raw_edited
+
+                    snap_sha = await _ensure_turn_snapshot()
+                    edit_result = await asyncio.to_thread(
+                        edit_file, project_root, path, old_text, new_text, edited_content
+                    )
+                    if snap_sha:
+                        edit_result["snapshot_sha"] = snap_sha
+                    result_str = json.dumps(edit_result, indent=2, ensure_ascii=False)
+                elif tool_name == "run_command":
+                    cmd = str(tool_args.get("cmd") or tool_args.get("command") or "")
+                    cwd = str(tool_args.get("cwd") or ".")
+                    try:
+                        validate_command(cmd)
+                        work_dir = resolve_project_path(project_root, cwd)
+                    except SecurityError as sec_exc:
+                        raise ToolExecutionError(str(sec_exc)) from sec_exc
+                    if not work_dir.exists() or not work_dir.is_dir():
+                        raise ToolExecutionError(f"Working directory does not exist: {cwd!r}")
+
+                    if mode in ("ask", "auto") and request_approval is not None:
+                        decision_payload = await request_approval(
+                            {
+                                "call_id": call_id,
+                                "tool_name": "run_command",
+                                "args": tool_args,
+                                "cmd": cmd,
+                                "cwd": cwd,
+                            }
+                        )
+                        decision = str(decision_payload.get("decision") or "reject").lower()
+                        if decision not in ("apply", "run"):
+                            reject_msg = f"User rejected running command: {cmd!r}."
+                            await emit(
+                                {
+                                    "type": "tool_result",
+                                    "call_id": call_id,
+                                    "result": None,
+                                    "error": reject_msg,
+                                }
+                            )
+                            tool_msg = {
+                                "role": "tool",
+                                "content": f"Rejected: {reject_msg}",
+                                "tool_call_id": call_id,
+                            }
+                            messages.append(tool_msg)
+                            generated_messages.append(tool_msg)
+                            continue
+
+                    cmd_result = await asyncio.to_thread(run_command, project_root, cmd, cwd, 60.0)
+                    result_str = json.dumps(cmd_result, indent=2, ensure_ascii=False)
+                else:
+                    result = await asyncio.to_thread(
+                        execute_read_only_tool, project_root, tool_name, tool_args
+                    )
+                    result_str = (
+                        result
+                        if isinstance(result, str)
+                        else json.dumps(result, indent=2, ensure_ascii=False)
+                    )
+
                 had_tool_success = True
                 await emit(
                     {
@@ -326,7 +459,7 @@ async def run_react_loop(
                     "content": result_str,
                     "tool_call_id": call_id,
                 }
-            except ToolExecutionError as exc:
+            except (ToolExecutionError, KeyError, TypeError) as exc:
                 err_msg = str(exc)
                 await emit({"type": "mascot_state", "state": "confused"})
                 await emit(
@@ -346,6 +479,12 @@ async def run_react_loop(
             messages.append(tool_msg)
             generated_messages.append(tool_msg)
 
+    if turn_snapshot_sha:
+        for msg in reversed(generated_messages):
+            if msg.get("role") == "assistant":
+                msg["snapshot_sha"] = turn_snapshot_sha
+                break
+
     await emit({"type": "mascot_state", "state": "happy" if had_tool_success else "idle"})
-    await emit({"type": "done", "chat_id": chat_id})
+    await emit({"type": "done", "chat_id": chat_id, "snapshot_sha": turn_snapshot_sha})
     return generated_messages

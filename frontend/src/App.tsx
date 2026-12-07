@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "framer-motion";
 import { useTranslation } from "react-i18next";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import { api } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
@@ -12,7 +12,7 @@ import { MascotController } from "@/components/mascot/MascotController";
 import { OnboardingWizard } from "@/components/onboarding/OnboardingWizard";
 import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
 import { AmbientBackground } from "@/components/ui/AmbientBackground";
-import { useAppStore, type MascotMood } from "@/store/appStore";
+import { useAppStore } from "@/store/appStore";
 
 const queryClient = new QueryClient();
 
@@ -25,17 +25,21 @@ function ForgeAppShell() {
     setLanguage,
     setHardwareProfile,
     setActiveProject,
+    setProjectHasGit,
+    setGitWarningVisible,
     setActiveChatId,
     setActiveChatModel,
     setChats,
     setAvailableModels,
     setWsConnected,
+    setActiveCommandApproval,
     appendToken,
     addToolCall,
+    attachDiffApproval,
     resolveToolCall,
+    attachSnapshotSha,
     finishAssistantMessage,
     appendErrorMessage,
-    setMascotMood,
   } = useAppStore();
 
   const [forceWizard, setForceWizard] = useState(false);
@@ -67,6 +71,7 @@ function ForgeAppShell() {
           contextLength: onboarding.context_length,
           language: lang,
           smartForgeEnabled: onboarding.smart_forge_enabled ?? true,
+          approvalMode: onboarding.approval_mode ?? "ask",
         });
         setHardwareProfile(hardware);
 
@@ -77,6 +82,7 @@ function ForgeAppShell() {
             id: projects[0].id,
             name: projects[0].name,
             path: projects[0].path,
+            hasGit: projects[0].has_git,
           });
         }
 
@@ -160,6 +166,9 @@ function ForgeAppShell() {
         case "chat_meta":
           setActiveChatId(evt.chat_id);
           setActiveChatModel(evt.model);
+          if (typeof evt.has_git === "boolean") {
+            setProjectHasGit(evt.has_git);
+          }
           void api
             .listChats(useAppStore.getState().activeProject?.id)
             .then((list) => setChats(list))
@@ -172,25 +181,43 @@ function ForgeAppShell() {
         case "tool_call":
           addToolCall({ callId: evt.call_id, name: evt.name, args: evt.args });
           break;
+        case "approval_request":
+          if (evt.tool_name === "edit_file") {
+            attachDiffApproval(evt.call_id, {
+              requestId: evt.request_id,
+              path: evt.path ?? String(evt.args.path ?? ""),
+              oldContent: evt.old_content ?? "",
+              newContent: evt.new_content ?? "",
+              diff: evt.diff ?? "",
+              status: "pending",
+            });
+          } else if (evt.tool_name === "run_command") {
+            setActiveCommandApproval({
+              requestId: evt.request_id,
+              chatId: evt.chat_id,
+              callId: evt.call_id,
+              cmd: evt.cmd ?? String(evt.args.cmd ?? ""),
+              cwd: evt.cwd ?? String(evt.args.cwd ?? "."),
+            });
+          }
+          break;
         case "tool_result":
           resolveToolCall(evt.call_id, evt.result, evt.error);
           break;
-        case "mascot_state": {
-          const mood = evt.state as MascotMood;
-          setMascotMood(mood);
-          if (mood === "happy") {
-            window.setTimeout(() => {
-              useAppStore.getState().setMascotMood("peek");
-            }, 2200);
-          }
+        case "snapshot":
+          attachSnapshotSha(evt.sha);
           break;
-        }
+        case "git_warning":
+          setProjectHasGit(false);
+          setGitWarningVisible(true);
+          toast.warning(t("git.not_initialized"));
+          break;
         case "error":
           appendErrorMessage(evt.message);
           break;
         case "done":
           setActiveChatId(evt.chat_id);
-          finishAssistantMessage();
+          finishAssistantMessage(evt.snapshot_sha);
           void api
             .listChats(useAppStore.getState().activeProject?.id)
             .then((list) => setChats(list))
@@ -206,16 +233,21 @@ function ForgeAppShell() {
   }, [
     onboardingCompleted,
     forceWizard,
+    t,
     setWsConnected,
     setActiveChatId,
     setActiveChatModel,
+    setProjectHasGit,
+    setGitWarningVisible,
+    setActiveCommandApproval,
     setChats,
     appendToken,
     addToolCall,
+    attachDiffApproval,
     resolveToolCall,
+    attachSnapshotSha,
     finishAssistantMessage,
     appendErrorMessage,
-    setMascotMood,
   ]);
 
   const showOnboarding = onboardingCompleted === false || forceWizard;

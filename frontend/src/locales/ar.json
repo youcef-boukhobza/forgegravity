@@ -39,6 +39,14 @@
     "reset_context": "إعادة تعيين السياق",
     "smart_forge": "Smart Forge",
     "smart_forge_tooltip": "التوجيه الذكي: يختار تلقائياً أقوى نموذج برمجة للمهام التقنية وأخف نموذج للأسئلة العامة",
+    "approval_mode_label": "الموافقة",
+    "approval_ask": "سؤال",
+    "approval_auto": "تلقائي",
+    "approval_yolo": "YOLO",
+    "approval_ask_tooltip": "طلب الموافقة قبل تعديل الملفات أو تشغيل الأوامر",
+    "approval_auto_tooltip": "تطبيق تعديلات الملفات تلقائياً وطلب الموافقة عند تشغيل الأوامر",
+    "approval_yolo_tooltip": "تنفيذ جميع التعديلات والأوامر تلقائياً بدون سؤال",
+    "approval_updated": "تم تغيير وضع الموافقة إلى {{mode}}",
     "toggle_sidebar": "إظهار/إخفاء القائمة الجانبية",
     "cpu_only": "CPU فقط · {{ram}} GB RAM",
     "gpu_summary": "{{gpu}} · {{vram}} GB VRAM ({{free}} GB حرة)",
@@ -185,6 +193,33 @@
     "save_failed": "فشل حفظ الإعدادات",
     "backend_unreachable": "تعذر الوصول إلى الخادم الخلفي",
     "smart_route_failed": "تعذر تحديد النموذج تلقائياً، سيتم استخدام النموذج الحالي",
-    "no_tool_model_available": "لا يوجد نموذج يدعم الأدوات! يرجى سحب qwen2.5-coder:7b."
+    "no_tool_model_available": "لا يوجد نموذج يدعم الأدوات! يرجى سحب qwen2.5-coder:7b.",
+    "generic": "حدث خطأ غير متوقع"
+  },
+  "diff": {
+    "pending_edit": "تعديل مقترح",
+    "inline": "سطري",
+    "split": "جنباً إلى جنب",
+    "apply": "تطبيق",
+    "reject": "رفض",
+    "manual_edit": "تعديل يدوي",
+    "cancel_manual_edit": "إلغاء التعديل اليدوي",
+    "applied_badge": "تم التطبيق ✓",
+    "rejected_badge": "مرفوض"
+  },
+  "approval": {
+    "run_title": "تأكيد تشغيل أمر",
+    "run_subtitle": "يطلب الوكيل تنفيذ الأمر التالي داخل مساحة عمل المشروع:",
+    "run_cwd": "المجلد:",
+    "run_btn": "تشغيل",
+    "cancel_btn": "إلغاء"
+  },
+  "git": {
+    "not_initialized": "قم بتهيئة Git أولاً لتفعيل اللقطات التلقائية وزر التراجع.",
+    "init_button": "تهيئة Git",
+    "init_success": "تمت تهيئة Git بنجاح",
+    "undo_button": "↩ تراجع",
+    "undo_done": "تم التراجع ✓",
+    "undo_success": "تمت استعادة الملفات إلى اللقطة {{sha}}"
   }
 }

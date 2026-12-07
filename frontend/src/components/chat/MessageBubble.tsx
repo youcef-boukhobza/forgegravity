@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Check, Copy, Flame, User } from "lucide-react";
+import { Check, CheckCircle2, Copy, Flame, RotateCcw, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { api } from "@/api/client";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
+import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp } from "@/lib/motion";
-import type { ChatMessageItem } from "@/store/appStore";
+import { useAppStore, type ChatMessageItem } from "@/store/appStore";
 
 interface MessageBubbleProps {
   message: ChatMessageItem;
@@ -83,6 +86,32 @@ function RichContent({ text, isStreaming }: { text: string; isStreaming?: boolea
 }
 
 export function MessageBubble({ message }: MessageBubbleProps) {
+  const { t } = useTranslation();
+  const activeChatId = useAppStore((s) => s.activeChatId);
+  const activeProject = useAppStore((s) => s.activeProject);
+  const markSnapshotUndone = useAppStore((s) => s.markSnapshotUndone);
+  const setGitWarningVisible = useAppStore((s) => s.setGitWarningVisible);
+  const [undoing, setUndoing] = useState(false);
+
+  const handleUndo = async () => {
+    if (!message.snapshotSha || !activeChatId || undoing || message.snapshotUndone) return;
+    if (activeProject?.hasGit === false) {
+      setGitWarningVisible(true);
+      toast.warning(t("git.not_initialized"));
+      return;
+    }
+    setUndoing(true);
+    try {
+      await api.undoChatSnapshot(activeChatId, message.snapshotSha);
+      markSnapshotUndone(message.snapshotSha);
+      toast.success(t("git.undo_success", { sha: message.snapshotSha.slice(0, 7) }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.generic"));
+    } finally {
+      setUndoing(false);
+    }
+  };
+
   if (message.role === "user") {
     return (
       <motion.div {...fadeUp} className="flex justify-end">
@@ -116,6 +145,34 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         {(message.content || message.isStreaming) && (
           <div className="glass-surface !rounded-2xl px-4 py-3">
             <RichContent text={message.content} isStreaming={message.isStreaming} />
+          </div>
+        )}
+
+        {message.snapshotSha && !message.isStreaming && (
+          <div className="flex items-center justify-end gap-2">
+            <GlassButton
+              variant="glass"
+              size="sm"
+              disabled={undoing || message.snapshotUndone}
+              onClick={() => void handleUndo()}
+              className={
+                message.snapshotUndone
+                  ? "border-[#4ADE80]/30 text-[#86EFAC]"
+                  : "border-[#FF7A45]/35 text-[#FFB088] hover:border-[#FF7A45]"
+              }
+            >
+              {message.snapshotUndone ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#4ADE80]" />
+                  <span>{t("git.undo_done")}</span>
+                </>
+              ) : (
+                <>
+                  <RotateCcw className={`h-3.5 w-3.5 ${undoing ? "animate-spin" : ""}`} />
+                  <span>{t("git.undo_button")}</span>
+                </>
+              )}
+            </GlassButton>
           </div>
         )}
       </div>

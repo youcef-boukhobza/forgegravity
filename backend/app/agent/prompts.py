@@ -70,3 +70,54 @@ READ_ONLY_TOOL_SCHEMAS: list[dict] = [
         },
     },
 ]
+
+EDIT_TOOL_SCHEMAS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_file",
+            "description": "Replace an exact unique substring `old_text` with `new_text` inside a project file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative file path inside the project.",
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "description": "Exact existing snippet to replace (must occur exactly once).",
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "Replacement snippet.",
+                    },
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Run a shell command inside the project directory (subject to security denylist and 60s timeout).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cmd": {
+                        "type": "string",
+                        "description": "Shell command to execute.",
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Relative working directory inside the project (defaults to '.').",
+                    },
+                },
+                "required": ["cmd"],
+            },
+        },
+    },
+]
+
+AGENT_TOOL_SCHEMAS: list[dict] = [*READ_ONLY_TOOL_SCHEMAS, *EDIT_TOOL_SCHEMAS]

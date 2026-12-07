@@ -14,6 +14,25 @@ export type MascotMood =
   | "peek"
   | "hidden";
 
+export type ApprovalMode = "ask" | "auto" | "yolo";
+
+export interface DiffApprovalEntry {
+  requestId?: string;
+  path: string;
+  oldContent: string;
+  newContent: string;
+  diff: string;
+  status: "pending" | "applied" | "rejected";
+}
+
+export interface CommandApprovalEntry {
+  requestId: string;
+  chatId: number;
+  callId: string;
+  cmd: string;
+  cwd: string;
+}
+
 export interface ToolCallEntry {
   callId: string;
   name: string;
@@ -21,6 +40,7 @@ export interface ToolCallEntry {
   result: string | null;
   error: string | null;
   status: "running" | "success" | "error";
+  diffApproval?: DiffApprovalEntry;
 }
 
 export interface ChatMessageItem {
@@ -29,6 +49,8 @@ export interface ChatMessageItem {
   content: string;
   toolCalls?: ToolCallEntry[];
   isStreaming?: boolean;
+  snapshotSha?: string | null;
+  snapshotUndone?: boolean;
 }
 
 interface AppStoreState {
@@ -37,13 +59,16 @@ interface AppStoreState {
   selectedModel: string;
   contextLength: number;
   hardwareProfile: HardwareProfile | null;
-  activeProject: { id: number; name: string; path: string } | null;
+  activeProject: { id: number; name: string; path: string; hasGit?: boolean } | null;
   activeChatId: number | null;
   activeChatModel: string | null;
   chats: ChatSummary[];
   availableModels: OllamaModel[];
   language: SupportedLanguage;
   smartForgeEnabled: boolean;
+  approvalMode: ApprovalMode;
+  activeCommandApproval: CommandApprovalEntry | null;
+  gitWarningVisible: boolean;
   sidebarOpen: boolean;
   wsConnected: boolean;
   isStreaming: boolean;
@@ -65,15 +90,20 @@ interface AppStoreState {
     contextLength?: number;
     language?: SupportedLanguage;
     smartForgeEnabled?: boolean;
+    approvalMode?: ApprovalMode;
   }) => void;
   setHardwareProfile: (hardware: HardwareProfile | null) => void;
-  setActiveProject: (project: { id: number; name: string; path: string } | null) => void;
+  setActiveProject: (project: { id: number; name: string; path: string; hasGit?: boolean } | null) => void;
+  setProjectHasGit: (hasGit: boolean) => void;
+  setGitWarningVisible: (visible: boolean) => void;
   setActiveChatId: (chatId: number | null) => void;
   setActiveChatModel: (model: string | null) => void;
   setChats: (chats: ChatSummary[]) => void;
   setAvailableModels: (models: OllamaModel[]) => void;
   setLanguage: (language: SupportedLanguage) => void;
   setSmartForgeEnabled: (enabled: boolean) => void;
+  setApprovalMode: (mode: ApprovalMode) => void;
+  setActiveCommandApproval: (entry: CommandApprovalEntry | null) => void;
   setSidebarOpen: (open: boolean) => void;
   setMessages: (messages: ChatMessageItem[]) => void;
   setWsConnected: (connected: boolean) => void;
@@ -83,8 +113,16 @@ interface AppStoreState {
   startAssistantMessage: () => void;
   appendToken: (delta: string) => void;
   addToolCall: (call: { callId: string; name: string; args: Record<string, unknown> }) => void;
+  attachDiffApproval: (callId: string, diffApproval: DiffApprovalEntry) => void;
+  resolveDiffApproval: (
+    requestId: string,
+    status: "applied" | "rejected",
+    editedContent?: string
+  ) => void;
   resolveToolCall: (callId: string, result: string | null, error: string | null) => void;
-  finishAssistantMessage: () => void;
+  attachSnapshotSha: (sha: string) => void;
+  markSnapshotUndone: (sha: string) => void;
+  finishAssistantMessage: (snapshotSha?: string | null) => void;
   appendErrorMessage: (message: string) => void;
   clearMessages: () => void;
 
@@ -133,6 +171,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     availableModels: [],
     language: langRaw,
     smartForgeEnabled: smartForgeInitial,
+    approvalMode: "ask",
+    activeCommandApproval: null,
+    gitWarningVisible: false,
     sidebarOpen: true,
     wsConnected: false,
     isStreaming: false,
@@ -148,7 +189,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     setConfig: (patch) => set((s) => ({ ...s, ...patch })),
     setHardwareProfile: (hardwareProfile) => set({ hardwareProfile }),
-    setActiveProject: (activeProject) => set({ activeProject }),
+    setActiveProject: (activeProject) =>
+      set({
+        activeProject,
+        gitWarningVisible: activeProject ? activeProject.hasGit === false : false,
+      }),
+    setProjectHasGit: (hasGit) =>
+      set((s) => ({
+        gitWarningVisible: !hasGit,
+        activeProject: s.activeProject ? { ...s.activeProject, hasGit } : s.activeProject,
+      })),
+    setGitWarningVisible: (gitWarningVisible) => set({ gitWarningVisible }),
     setActiveChatId: (activeChatId) => set({ activeChatId }),
     setActiveChatModel: (activeChatModel) => set({ activeChatModel }),
     setChats: (chats) => set({ chats }),
@@ -169,6 +220,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       }
       set({ smartForgeEnabled });
     },
+    setApprovalMode: (approvalMode) => set({ approvalMode }),
+    setActiveCommandApproval: (activeCommandApproval) => set({ activeCommandApproval }),
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
     setMessages: (messages) => set({ messages, isStreaming: false }),
     setWsConnected: (wsConnected) => set({ wsConnected }),
@@ -228,31 +281,119 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return { messages: next };
       }),
 
+    attachDiffApproval: (callId, diffApproval) =>
+      set((s) => {
+        const next = [...s.messages];
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          const msg = next[i];
+          if (msg.role === "assistant" && msg.toolCalls?.some((tc) => tc.callId === callId)) {
+            next[i] = {
+              ...msg,
+              toolCalls: msg.toolCalls.map((tc) =>
+                tc.callId === callId ? { ...tc, diffApproval } : tc
+              ),
+            };
+            break;
+          }
+        }
+        return { messages: next };
+      }),
+
+    resolveDiffApproval: (requestId, status, editedContent) =>
+      set((s) => {
+        const next = s.messages.map((msg) => {
+          if (msg.role !== "assistant" || !msg.toolCalls) return msg;
+          let changed = false;
+          const toolCalls = msg.toolCalls.map((tc) => {
+            if (tc.diffApproval?.requestId === requestId) {
+              changed = true;
+              return {
+                ...tc,
+                diffApproval: {
+                  ...tc.diffApproval,
+                  status,
+                  ...(editedContent !== undefined ? { newContent: editedContent } : {}),
+                },
+              };
+            }
+            return tc;
+          });
+          return changed ? { ...msg, toolCalls } : msg;
+        });
+        return { messages: next };
+      }),
+
     resolveToolCall: (callId, result, error) =>
       set((s) => {
         const next = [...s.messages];
         const last = next[next.length - 1];
         if (!last || last.role !== "assistant" || !last.toolCalls) return s;
-        const toolCalls = last.toolCalls.map((tc) =>
-          tc.callId === callId
-            ? {
-                ...tc,
-                result,
-                error,
-                status: error ? ("error" as const) : ("success" as const),
+        const toolCalls = last.toolCalls.map((tc) => {
+          if (tc.callId !== callId) return tc;
+          let diffApproval = tc.diffApproval;
+          if (!error && result && tc.name === "edit_file" && !diffApproval) {
+            try {
+              const parsed = JSON.parse(result) as {
+                path?: string;
+                old_content?: string;
+                new_content?: string;
+                diff?: string;
+                applied?: boolean;
+              };
+              if (parsed.path && parsed.old_content !== undefined && parsed.new_content !== undefined) {
+                diffApproval = {
+                  path: parsed.path,
+                  oldContent: parsed.old_content,
+                  newContent: parsed.new_content,
+                  diff: parsed.diff ?? "",
+                  status: parsed.applied ? "applied" : "rejected",
+                };
               }
-            : tc
-        );
+            } catch {
+              // ignore non-JSON
+            }
+          }
+          return {
+            ...tc,
+            result,
+            error,
+            status: error ? ("error" as const) : ("success" as const),
+            diffApproval,
+          };
+        });
         next[next.length - 1] = { ...last, toolCalls };
         return { messages: next };
       }),
 
-    finishAssistantMessage: () =>
+    attachSnapshotSha: (sha) =>
+      set((s) => {
+        const next = [...s.messages];
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i].role === "assistant") {
+            next[i] = { ...next[i], snapshotSha: sha, snapshotUndone: false };
+            break;
+          }
+        }
+        return { messages: next };
+      }),
+
+    markSnapshotUndone: (sha) =>
+      set((s) => ({
+        messages: s.messages.map((m) =>
+          m.snapshotSha === sha ? { ...m, snapshotUndone: true } : m
+        ),
+      })),
+
+    finishAssistantMessage: (snapshotSha) =>
       set((s) => {
         const next = [...s.messages];
         const last = next[next.length - 1];
         if (last && last.role === "assistant") {
-          next[next.length - 1] = { ...last, isStreaming: false };
+          next[next.length - 1] = {
+            ...last,
+            isStreaming: false,
+            ...(snapshotSha ? { snapshotSha: last.snapshotSha ?? snapshotSha } : {}),
+          };
         }
         return { isStreaming: false, messages: next };
       }),

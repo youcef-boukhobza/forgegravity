@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import difflib
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from app.config import settings
-from app.security import SecurityError, is_binary_bytes, resolve_project_path
+from app.security import SecurityError, is_binary_bytes, resolve_project_path, validate_command
 
 _IGNORED_DIRS = {
     ".git",
@@ -124,11 +125,8 @@ def search_files(
     return results
 
 
-def preview_edit_file(project_root: Path, path: str, old_text: str, new_text: str) -> str:
-    """Validate an edit_file target and return a unified diff without writing.
-
-    Rejects ambiguous edits where `old_text` does not appear exactly once.
-    """
+def preview_edit_file_details(project_root: Path, path: str, old_text: str, new_text: str) -> dict[str, Any]:
+    """Validate an edit_file target and return old/new content and unified diff without writing."""
     content = read_file(project_root, path)
     if not old_text:
         raise ToolExecutionError("old_text must be non-empty.")
@@ -148,11 +146,102 @@ def preview_edit_file(project_root: Path, path: str, old_text: str, new_text: st
         fromfile=f"a/{path}",
         tofile=f"b/{path}",
     )
-    return "".join(diff_lines)
+    return {
+        "path": path,
+        "old_content": content,
+        "new_content": updated,
+        "diff": "".join(diff_lines),
+    }
+
+
+def preview_edit_file(project_root: Path, path: str, old_text: str, new_text: str) -> str:
+    """Validate an edit_file target and return a unified diff without writing.
+
+    Rejects ambiguous edits where `old_text` does not appear exactly once.
+    """
+    return str(preview_edit_file_details(project_root, path, old_text, new_text)["diff"])
+
+
+def edit_file(
+    project_root: Path,
+    path: str,
+    old_text: str,
+    new_text: str,
+    edited_content: str | None = None,
+) -> dict[str, Any]:
+    """Apply a surgical replacement (or user-edited content override) to a sandboxed file."""
+    target = resolve_project_path(project_root, path)
+    if edited_content is not None:
+        old_content = read_file(project_root, path)
+        if len(edited_content.encode("utf-8")) > settings.max_file_bytes:
+            raise ToolExecutionError(
+                f"Edited file exceeds maximum size of {settings.max_file_bytes} bytes: {path!r}"
+            )
+        updated = edited_content
+        diff_lines = difflib.unified_diff(
+            old_content.splitlines(keepends=True),
+            updated.splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+        )
+        diff_str = "".join(diff_lines)
+    else:
+        details = preview_edit_file_details(project_root, path, old_text, new_text)
+        old_content = details["old_content"]
+        updated = details["new_content"]
+        diff_str = details["diff"]
+
+    target.write_bytes(updated.encode("utf-8"))
+    return {
+        "path": path,
+        "old_content": old_content,
+        "new_content": updated,
+        "diff": diff_str,
+        "applied": True,
+    }
+
+
+def run_command(
+    project_root: Path,
+    cmd: str,
+    cwd: str = ".",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Validate and execute a shell command inside `project_root` with a 60s timeout."""
+    try:
+        validate_command(cmd)
+        work_dir = resolve_project_path(project_root, cwd or ".")
+    except SecurityError as exc:
+        raise ToolExecutionError(str(exc)) from exc
+
+    if not work_dir.exists() or not work_dir.is_dir():
+        raise ToolExecutionError(f"Working directory does not exist or is not a directory: {cwd!r}")
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            shell=True,
+            cwd=str(work_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ToolExecutionError(f"Command timed out after {int(timeout)}s: {cmd!r}") from exc
+
+    return {
+        "command": cmd,
+        "cwd": cwd or ".",
+        "returncode": proc.returncode,
+        "stdout": (proc.stdout or "")[:16000],
+        "stderr": (proc.stderr or "")[:16000],
+    }
 
 
 def execute_read_only_tool(project_root: Path, name: str, args: dict[str, Any]) -> Any:
-    """Dispatch M0 read-only tools inside `project_root`."""
+    """Dispatch read-only tools inside `project_root`."""
     try:
         if name == "list_dir":
             return list_dir(project_root, str(args.get("path", ".")))
@@ -167,4 +256,4 @@ def execute_read_only_tool(project_root: Path, name: str, args: dict[str, Any]) 
     except (SecurityError, KeyError, TypeError) as exc:
         raise ToolExecutionError(str(exc)) from exc
 
-    raise ToolExecutionError(f"Tool {name!r} is not available in this phase.")
+    raise ToolExecutionError(f"Tool {name!r} is not available in read-only dispatcher.")

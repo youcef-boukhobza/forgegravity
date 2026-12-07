@@ -10,7 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, delete, select
 
+from app.agent.git_snapshots import has_git_repo, init_git_repo, undo_git_snapshot
 from app.agent.loop import smart_route
+from app.agent.tools import ToolExecutionError
 from app.db import get_session, get_setting, set_setting
 from app.hardware import HardwareProfile, detect_hardware, serialize_hardware_profile
 from app.models import Chat, ChatFile, MascotState, Message, ModelCache, Project, utc_now
@@ -20,6 +22,7 @@ from app.recommender import recommend_models, suggest_pull_commands
 router = APIRouter(prefix="/api")
 
 _VALID_LANGUAGES = {"ar", "en", "fr"}
+_VALID_APPROVAL_MODES = {"ask", "auto", "yolo"}
 
 
 class OnboardingCompleteRequest(BaseModel):
@@ -65,6 +68,10 @@ class BulkDeleteChatsRequest(BaseModel):
 class SmartRouteRequest(BaseModel):
     text: str
     url: str | None = None
+
+
+class UndoSnapshotRequest(BaseModel):
+    sha: str
 
 
 def _get_or_detect_hardware(session: Session, refresh: bool = False) -> HardwareProfile:
@@ -203,6 +210,7 @@ def get_onboarding_status(session: Session = Depends(get_session)) -> dict[str, 
         "context_length": int(get_setting(session, "context_length", "32768")),
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
+        "approval_mode": get_setting(session, "approval_mode", "ask"),
         "mascot": {
             "first_visit_done": mascot.first_visit_done,
             "enabled": mascot.enabled,
@@ -242,6 +250,7 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
         "font_size": int(get_setting(session, "font_size", "14")),
         "language": get_setting(session, "language", "ar"),
         "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
+        "approval_mode": get_setting(session, "approval_mode", "ask"),
         "hardware_profile": hw.to_dict(),
         "last_hardware_check": get_setting(session, "last_hardware_check", ""),
         "mascot": {
@@ -265,7 +274,10 @@ def update_settings(
     if payload.context_length is not None:
         set_setting(session, "context_length", str(max(1024, payload.context_length)))
     if payload.approval_mode is not None:
-        set_setting(session, "approval_mode", payload.approval_mode)
+        mode = payload.approval_mode.strip().lower()
+        if mode not in _VALID_APPROVAL_MODES:
+            raise HTTPException(status_code=400, detail="Invalid approval_mode; expected ask, auto, or yolo.")
+        set_setting(session, "approval_mode", mode)
     if payload.onboarding_completed is not None:
         set_setting(session, "onboarding_completed", "true" if payload.onboarding_completed else "false")
     if payload.language is not None:
@@ -294,8 +306,44 @@ def update_settings(
 
 
 @router.get("/projects")
-def list_projects(session: Session = Depends(get_session)) -> list[Project]:
-    return list(session.exec(select(Project).order_by(Project.last_opened.desc())).all())
+def list_projects(session: Session = Depends(get_session)) -> list[dict[str, Any]]:
+    projects = list(session.exec(select(Project).order_by(Project.last_opened.desc())).all())
+    return [
+        {
+            "id": p.id,
+            "name": p.name,
+            "path": p.path,
+            "last_opened": p.last_opened.isoformat() if p.last_opened else "",
+            "default_model": p.default_model,
+            "has_git": has_git_repo(p.path),
+        }
+        for p in projects
+    ]
+
+
+@router.get("/projects/{project_id}/git-status")
+def get_project_git_status(
+    project_id: int,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    proj = session.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return {"project_id": project_id, "has_git": has_git_repo(proj.path)}
+
+
+@router.post("/projects/{project_id}/git-init")
+def initialize_project_git(
+    project_id: int,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    proj = session.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    try:
+        return init_git_repo(proj.path)
+    except ToolExecutionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/projects")
@@ -413,6 +461,24 @@ def reset_chat_context(chat_id: int, session: Session = Depends(get_session)) ->
     session.add(chat)
     session.commit()
     return {"ok": True, "chat_id": chat_id}
+
+
+@router.post("/chats/{chat_id}/undo")
+def undo_chat_snapshot(
+    chat_id: int,
+    payload: UndoSnapshotRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    project = session.get(Project, chat.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    try:
+        return undo_git_snapshot(Path(project.path), payload.sha)
+    except ToolExecutionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/chats/{chat_id}/messages")

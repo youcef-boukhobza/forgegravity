@@ -16,11 +16,12 @@ _engine = None
 def get_engine(db_url: str | None = None):
     global _engine
     if db_url is not None:
-        return create_engine(
+        _engine = create_engine(
             db_url,
             echo=False,
             connect_args={"check_same_thread": False},
         )
+        return _engine
     if _engine is None:
         _engine = create_engine(
             settings.db_url,
@@ -35,11 +36,14 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
     engine = get_engine(db_url)
     SQLModel.metadata.create_all(engine)
 
-    # Lightweight column migration for existing SQLite databases
+    # Lightweight column migrations for existing SQLite databases
     with engine.begin() as conn:
-        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(models_cache)")).fetchall()}
-        if cols and "supports_tools" not in cols:
+        model_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(models_cache)")).fetchall()}
+        if model_cols and "supports_tools" not in model_cols:
             conn.execute(text("ALTER TABLE models_cache ADD COLUMN supports_tools BOOLEAN NOT NULL DEFAULT 1"))
+        msg_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(messages)")).fetchall()}
+        if msg_cols and "snapshot_sha" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN snapshot_sha TEXT"))
 
     with Session(engine) as session:
         defaults = {

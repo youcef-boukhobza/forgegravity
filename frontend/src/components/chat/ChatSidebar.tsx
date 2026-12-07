@@ -66,18 +66,41 @@ function hydrateMessages(rows: BackendMessage[]): ChatMessageItem[] {
         content: row.content,
         toolCalls: parsedTools,
         isStreaming: false,
+        snapshotSha: row.snapshot_sha ?? null,
       });
     } else if (row.role === "tool") {
       const last = items[items.length - 1];
       if (last && last.role === "assistant" && last.toolCalls && last.toolCalls.length > 0) {
         const pending = last.toolCalls.find((tc) => tc.result === null && tc.error === null);
         if (pending) {
-          if (row.content.startsWith("Error:")) {
+          if (row.content.startsWith("Error:") || row.content.startsWith("Rejected:")) {
             pending.error = row.content;
             pending.status = "error";
           } else {
             pending.result = row.content;
             pending.status = "success";
+            if (pending.name === "edit_file") {
+              try {
+                const parsed = JSON.parse(row.content) as {
+                  path?: string;
+                  old_content?: string;
+                  new_content?: string;
+                  diff?: string;
+                  applied?: boolean;
+                };
+                if (parsed.path && parsed.old_content !== undefined && parsed.new_content !== undefined) {
+                  pending.diffApproval = {
+                    path: parsed.path,
+                    oldContent: parsed.old_content,
+                    newContent: parsed.new_content,
+                    diff: parsed.diff ?? "",
+                    status: parsed.applied ? "applied" : "rejected",
+                  };
+                }
+              } catch {
+                // ignore non-JSON
+              }
+            }
           }
         }
       }

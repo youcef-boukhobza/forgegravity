@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 
+from app.agent.git_snapshots import has_git_repo
 from app.agent.loop import run_react_loop
 from app.db import get_engine, get_setting, init_db
 from app.models import Chat, Message, Project, utc_now
@@ -49,6 +51,7 @@ app.include_router(api_router)
 async def websocket_endpoint(websocket: WebSocket) -> None:
     await websocket.accept()
     active_tasks: dict[int, tuple[asyncio.Task[Any], asyncio.Event]] = {}
+    pending_approvals: dict[str, tuple[int, asyncio.Future[dict[str, Any]]]] = {}
     send_lock = asyncio.Lock()
 
     async def emit(payload: dict[str, Any]) -> None:
@@ -104,6 +107,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             ollama_url = get_setting(session, "ollama_url", "http://localhost:11434")
             context_length = int(get_setting(session, "context_length", "32768"))
+            approval_mode = get_setting(session, "approval_mode", "ask")
 
             prior_rows = session.exec(
                 select(Message).where(Message.chat_id == chat_id).order_by(Message.created_at.asc())
@@ -120,6 +124,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     item["tool_call_id"] = row.tool_call_id
                 history.append(item)
 
+            turn_number = sum(1 for row in prior_rows if row.role == "user") + 1
             user_msg = Message(chat_id=chat_id, role="user", content=text)
             session.add(user_msg)
             chat.updated_at = utc_now()
@@ -128,10 +133,36 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             project_root = Path(project.path)
 
-        await emit({"type": "chat_meta", "chat_id": chat_id, "title": chat_title, "model": model})
+        await emit(
+            {
+                "type": "chat_meta",
+                "chat_id": chat_id,
+                "title": chat_title,
+                "model": model,
+                "has_git": has_git_repo(project_root),
+            }
+        )
 
         cancel_event = asyncio.Event()
         client = OllamaClient(host=ollama_url)
+
+        async def request_approval(req_data: dict[str, Any]) -> dict[str, Any]:
+            request_id = f"req_{uuid.uuid4().hex[:10]}"
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            pending_approvals[request_id] = (chat_id, fut)
+            await emit(
+                {
+                    "type": "approval_request",
+                    "chat_id": chat_id,
+                    "request_id": request_id,
+                    **req_data,
+                }
+            )
+            try:
+                return await fut
+            finally:
+                pending_approvals.pop(request_id, None)
 
         async def _run() -> None:
             try:
@@ -145,6 +176,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     history=history,
                     emit=emit,
                     cancel_event=cancel_event,
+                    approval_mode=approval_mode,
+                    request_approval=request_approval,
+                    turn_number=turn_number,
                 )
                 with Session(get_engine()) as save_session:
                     for msg in generated:
@@ -156,6 +190,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                                 content=msg.get("content", ""),
                                 tool_calls_json=tc_json,
                                 tool_call_id=msg.get("tool_call_id"),
+                                snapshot_sha=msg.get("snapshot_sha"),
                             )
                         )
                     db_chat = save_session.get(Chat, chat_id)
@@ -186,8 +221,24 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await emit({"type": "echo", "payload": raw.get("payload")})
             elif msg_type == "send_message":
                 await handle_send_message(raw)
+            elif msg_type == "approve":
+                req_id = str(raw.get("request_id") or "")
+                entry = pending_approvals.get(req_id)
+                if entry is not None:
+                    _cid, fut = entry
+                    if not fut.done():
+                        fut.set_result(
+                            {
+                                "decision": str(raw.get("decision") or "reject"),
+                                "edited_content": raw.get("edited_content"),
+                            }
+                        )
             elif msg_type == "cancel":
                 cid = int(raw.get("chat_id") or 0)
+                for req_id, (req_cid, fut) in list(pending_approvals.items()):
+                    if req_cid == cid and not fut.done():
+                        fut.cancel()
+                        pending_approvals.pop(req_id, None)
                 if cid in active_tasks:
                     task, cancel_event = active_tasks[cid]
                     cancel_event.set()
@@ -203,6 +254,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             else:
                 await emit({"type": "error", "message": f"Unknown event type: {msg_type!r}"})
     except WebSocketDisconnect:
+        for _cid, fut in pending_approvals.values():
+            if not fut.done():
+                fut.cancel()
+        pending_approvals.clear()
         for task, cancel_event in active_tasks.values():
             cancel_event.set()
             task.cancel()

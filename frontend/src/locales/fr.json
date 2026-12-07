@@ -39,6 +39,14 @@
     "reset_context": "Réinitialiser le contexte",
     "smart_forge": "Smart Forge",
     "smart_forge_tooltip": "Routage intelligent : choisit le meilleur modèle de code pour la programmation et le plus rapide pour les questions générales",
+    "approval_mode_label": "Approbation",
+    "approval_ask": "Demander",
+    "approval_auto": "Auto",
+    "approval_yolo": "YOLO",
+    "approval_ask_tooltip": "Demander confirmation avant de modifier des fichiers ou d'exécuter des commandes",
+    "approval_auto_tooltip": "Appliquer les modifications automatiquement, mais demander avant les commandes",
+    "approval_yolo_tooltip": "Tout approuver automatiquement sans demander",
+    "approval_updated": "Mode d'approbation réglé sur {{mode}}",
     "toggle_sidebar": "Afficher/masquer la barre latérale",
     "cpu_only": "CPU uniquement · {{ram}} Go RAM",
     "gpu_summary": "{{gpu}} · {{vram}} Go VRAM ({{free}} Go libres)",
@@ -185,6 +193,33 @@
     "save_failed": "Échec de l'enregistrement des paramètres",
     "backend_unreachable": "Impossible de joindre le backend",
     "smart_route_failed": "Routage intelligent indisponible, utilisation du modèle actuel",
-    "no_tool_model_available": "Aucun modèle compatible outils disponible ! Installez qwen2.5-coder:7b."
+    "no_tool_model_available": "Aucun modèle compatible outils disponible ! Installez qwen2.5-coder:7b.",
+    "generic": "Erreur inattendue"
+  },
+  "diff": {
+    "pending_edit": "Modification proposée",
+    "inline": "En ligne",
+    "split": "Côte à côte",
+    "apply": "Appliquer",
+    "reject": "Rejeter",
+    "manual_edit": "Édition manuelle",
+    "cancel_manual_edit": "Annuler l'édition",
+    "applied_badge": "Appliqué ✓",
+    "rejected_badge": "Rejeté"
+  },
+  "approval": {
+    "run_title": "Confirmer la commande",
+    "run_subtitle": "L'agent demande à exécuter la commande suivante dans votre projet :",
+    "run_cwd": "Répertoire :",
+    "run_btn": "Exécuter",
+    "cancel_btn": "Annuler"
+  },
+  "git": {
+    "not_initialized": "Initialisez Git d'abord pour activer les instantanés automatiques et Annuler.",
+    "init_button": "Initialiser Git",
+    "init_success": "Git initialisé avec succès",
+    "undo_button": "↩ Annuler",
+    "undo_done": "Restauré ✓",
+    "undo_success": "Fichiers restaurés vers l'instantané {{sha}}"
   }
 }

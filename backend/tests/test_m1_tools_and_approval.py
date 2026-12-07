@@ -1,0 +1,256 @@
+"""M1 tests for edit_file, run_command, 3-mode approval flow, Git snapshots, and Undo."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agent.git_snapshots import create_git_snapshot, init_git_repo
+from app.agent.loop import run_react_loop
+from app.agent.tools import ToolExecutionError, edit_file, run_command
+from app.db import init_db
+from app.main import app
+
+
+def test_edit_file_ambiguous(tmp_path: Path) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text("alpha = 1\nbeta = 2\nalpha = 1\n", encoding="utf-8")
+
+    with pytest.raises(ToolExecutionError, match="Ambiguous edit"):
+        edit_file(tmp_path, "sample.py", "alpha = 1", "alpha = 99")
+
+    assert "alpha = 99" not in target.read_text(encoding="utf-8")
+
+
+def test_edit_file_not_found(tmp_path: Path) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text("hello = 'world'\n", encoding="utf-8")
+
+    with pytest.raises(ToolExecutionError, match="not found"):
+        edit_file(tmp_path, "sample.py", "missing_snippet", "new_snippet")
+
+
+def test_edit_file_success(tmp_path: Path) -> None:
+    target = tmp_path / "app.py"
+    target.write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+
+    res = edit_file(tmp_path, "app.py", "return 'hi'", "return 'hello forge'")
+    assert res["applied"] is True
+    assert "-    return 'hi'" in res["diff"]
+    assert "+    return 'hello forge'" in res["diff"]
+    assert "return 'hello forge'" in target.read_text(encoding="utf-8")
+
+
+def test_run_command_denylist(tmp_path: Path) -> None:
+    with pytest.raises(ToolExecutionError, match="security policy"):
+        run_command(tmp_path, "sudo rm -rf /")
+
+    with pytest.raises(ToolExecutionError, match="security policy"):
+        run_command(tmp_path, "git push --force origin main")
+
+
+def test_run_command_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(*args: Any, **kwargs: Any) -> Any:
+        assert kwargs.get("timeout") == 60.0
+        raise subprocess.TimeoutExpired(cmd="sleep 120", timeout=60.0)
+
+    monkeypatch.setattr("app.agent.tools.subprocess.run", fake_run)
+
+    with pytest.raises(ToolExecutionError, match="timed out after 60s"):
+        run_command(tmp_path, "python -c 'import time; time.sleep(120)'")
+
+
+class _SingleEditOllamaClient:
+    """Fake Ollama client that invokes edit_file on turn 1 and answers on turn 2."""
+
+    def __init__(self, path: str, old_text: str, new_text: str) -> None:
+        self.turn = 0
+        self.path = path
+        self.old_text = old_text
+        self.new_text = new_text
+
+    async def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        context_length: int = 32768,
+    ) -> AsyncIterator[dict[str, Any]]:
+        self.turn += 1
+        if self.turn == 1:
+            yield {
+                "message": {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "edit_file",
+                                "arguments": {
+                                    "path": self.path,
+                                    "old_text": self.old_text,
+                                    "new_text": self.new_text,
+                                },
+                            }
+                        }
+                    ],
+                }
+            }
+        else:
+            yield {"message": {"content": "Applied requested update."}}
+
+
+@pytest.mark.asyncio
+async def test_approval_flow_ask(tmp_path: Path) -> None:
+    target = tmp_path / "code.py"
+    target.write_text("value = 1\n", encoding="utf-8")
+
+    events: list[dict[str, Any]] = []
+    approval_requested = asyncio.Event()
+    approval_future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    async def request_approval(req_data: dict[str, Any]) -> dict[str, Any]:
+        await emit({"type": "approval_request", "request_id": "req_test_1", **req_data})
+        approval_requested.set()
+        return await approval_future
+
+    task = asyncio.create_task(
+        run_react_loop(
+            chat_id=10,
+            user_text="change value to 2",
+            project_root=tmp_path,
+            model="qwen2.5-coder:7b",
+            context_length=32768,
+            ollama_client=_SingleEditOllamaClient("code.py", "value = 1", "value = 2"),  # type: ignore[arg-type]
+            history=[],
+            emit=emit,
+            approval_mode="ask",
+            request_approval=request_approval,
+        )
+    )
+
+    await asyncio.wait_for(approval_requested.wait(), timeout=2.0)
+    await asyncio.sleep(0.05)
+
+    # Loop must be paused before approve: file unchanged, no 'done' or final 'token' emitted yet
+    assert target.read_text(encoding="utf-8") == "value = 1\n"
+    assert not any(e["type"] == "done" for e in events)
+    assert not any(e["type"] == "token" for e in events)
+    req_event = next(e for e in events if e["type"] == "approval_request")
+    assert req_event["tool_name"] == "edit_file"
+    assert "+value = 2" in req_event["diff"]
+
+    approval_future.set_result({"decision": "apply"})
+    generated = await asyncio.wait_for(task, timeout=2.0)
+
+    assert target.read_text(encoding="utf-8") == "value = 2\n"
+    assert any(e["type"] == "done" for e in events)
+    assert any(e["type"] == "token" and "Applied" in e["delta"] for e in events)
+    assert len(generated) == 3
+
+
+@pytest.mark.asyncio
+async def test_approval_flow_auto(tmp_path: Path) -> None:
+    target = tmp_path / "auto.py"
+    target.write_text("mode = 'off'\n", encoding="utf-8")
+
+    events: list[dict[str, Any]] = []
+    approval_calls: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    async def request_approval(req_data: dict[str, Any]) -> dict[str, Any]:
+        approval_calls.append(req_data)
+        return {"decision": "apply"}
+
+    await run_react_loop(
+        chat_id=11,
+        user_text="enable mode",
+        project_root=tmp_path,
+        model="qwen2.5-coder:7b",
+        context_length=32768,
+        ollama_client=_SingleEditOllamaClient("auto.py", "mode = 'off'", "mode = 'on'"),  # type: ignore[arg-type]
+        history=[],
+        emit=emit,
+        approval_mode="auto",
+        request_approval=request_approval,
+    )
+
+    assert approval_calls == []
+    assert target.read_text(encoding="utf-8") == "mode = 'on'\n"
+    assert any(e["type"] == "done" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_git_snapshot_created(tmp_path: Path) -> None:
+    (tmp_path / "hello.txt").write_text("before edit\n", encoding="utf-8")
+    init_git_repo(tmp_path)
+
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    generated = await run_react_loop(
+        chat_id=42,
+        user_text="update hello.txt",
+        project_root=tmp_path,
+        model="qwen2.5-coder:7b",
+        context_length=32768,
+        ollama_client=_SingleEditOllamaClient("hello.txt", "before edit", "after edit"),  # type: ignore[arg-type]
+        history=[],
+        emit=emit,
+        approval_mode="auto",
+        turn_number=3,
+    )
+
+    assert (tmp_path / "hello.txt").read_text(encoding="utf-8") == "after edit\n"
+    snap_evt = next(e for e in events if e["type"] == "snapshot")
+    assert snap_evt["sha"]
+
+    log_proc = subprocess.run(
+        ["git", "log", "-1", "--pretty=%s"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert log_proc.stdout.strip() == "snapshot: 42 turn 3"
+    assert generated[-1]["snapshot_sha"] == snap_evt["sha"]
+
+
+def test_undo_restores_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    target = proj / "config.py"
+    target.write_text("PORT = 8000\n", encoding="utf-8")
+    init_git_repo(proj)
+
+    monkeypatch.setenv("FORGEGRAVITY_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FORGEGRAVITY_DEFAULT_PROJECT", str(proj))
+    init_db(db_url=f"sqlite:///{(tmp_path / 'undo.db').as_posix()}", default_project_path=proj)
+
+    with TestClient(app) as client:
+        chat = client.post("/api/chats", json={"title": "Undo Test"}).json()
+        chat_id = chat["id"]
+
+        snap_sha = create_git_snapshot(proj, chat_id=chat_id, turn=1)
+        assert snap_sha
+
+        edit_file(proj, "config.py", "PORT = 8000", "PORT = 9999")
+        assert "PORT = 9999" in target.read_text(encoding="utf-8")
+
+        undo_res = client.post(f"/api/chats/{chat_id}/undo", json={"sha": snap_sha})
+        assert undo_res.status_code == 200
+        assert undo_res.json()["ok"] is True
+        assert target.read_text(encoding="utf-8") == "PORT = 8000\n"

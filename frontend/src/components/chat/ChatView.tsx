@@ -1,12 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, FolderSearch, Plus, RefreshCw, Terminal } from "lucide-react";
+import { AlertTriangle, FolderSearch, GitBranch, Plus, RefreshCw, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { MessageBubble } from "@/components/chat/MessageBubble";
+import { RunCommandModal } from "@/components/chat/RunCommandModal";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp, stagger } from "@/lib/motion";
 import { useAppStore } from "@/store/appStore";
@@ -26,18 +27,35 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
     selectedModel,
     availableModels,
     smartForgeEnabled,
+    gitWarningVisible,
     ollamaUrl,
     addUserMessage,
     startAssistantMessage,
     markFirstSessionMessageSent,
     setConfig,
+    setProjectHasGit,
     setActiveChatId,
     setActiveChatModel,
     clearMessages,
     setChats,
   } = useAppStore();
 
+  const [initializingGit, setInitializingGit] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const handleInitGit = async () => {
+    if (!activeProject || initializingGit) return;
+    setInitializingGit(true);
+    try {
+      await api.initProjectGit(activeProject.id);
+      setProjectHasGit(true);
+      toast.success(t("git.init_success"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.generic"));
+    } finally {
+      setInitializingGit(false);
+    }
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -156,6 +174,24 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
   return (
     <main className="relative z-10 flex min-h-[calc(100vh-80px)] min-w-0 flex-1 flex-col justify-between">
       <div className="mx-auto w-full max-w-[820px] flex-1 px-4 py-6">
+        {activeProject && (gitWarningVisible || activeProject.hasGit === false) && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-4 py-3 text-[13px] text-[#FDE68A]">
+            <div className="flex items-center gap-2.5">
+              <GitBranch className="h-4 w-4 shrink-0 text-[#FBBF24]" />
+              <span>{t("git.not_initialized")}</span>
+            </div>
+            <GlassButton
+              variant="glass"
+              size="sm"
+              disabled={initializingGit}
+              onClick={() => void handleInitGit()}
+            >
+              <GitBranch className="h-3.5 w-3.5 text-[#FBBF24]" />
+              <span>{t("git.init_button")}</span>
+            </GlassButton>
+          </div>
+        )}
+
         {isUsingUnsupportedOldModel && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F87171]/40 bg-[#F87171]/10 px-4 py-3 text-[13px] text-[#FCA5A5]">
             <div className="flex items-center gap-2.5">
@@ -241,6 +277,7 @@ export function ChatView({ onOpenModelSettings }: ChatViewProps) {
         onCancel={handleCancel}
         isStreaming={isStreaming}
       />
+      <RunCommandModal />
     </main>
   );
 }
