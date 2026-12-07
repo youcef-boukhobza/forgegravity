@@ -47,3 +47,4 @@ Open `http://localhost:5173`.
 - **M1 (Next):** `edit_file` + `run_command`, approval flow, diff viewer, git snapshots + Undo, full Forge mascot states.
 - **M2:** Sidebar chats + SQLite history, project switcher + onboarding screen 3, Settings modal, Command palette (`Ctrl+K`).
 - **M3:** Optional sounds, context warning + compaction, Tauri 2 desktop packaging.
+# forgegravity
