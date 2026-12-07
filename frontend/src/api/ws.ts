@@ -7,6 +7,7 @@ export type WsIncomingEvent =
   | { type: "mascot_state"; state: string }
   | { type: "error"; message: string }
   | { type: "done"; chat_id: number }
+  | { type: "chat_meta"; chat_id: number; title: string; model: string | null }
   | { type: "project_switched"; project_id: number };
 
 export class ForgeWebSocket {

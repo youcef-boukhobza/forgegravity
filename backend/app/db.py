@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from pathlib import Path
 
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, create_engine, select, text
 
 from app.config import settings
 from app.models import MascotState, Project, Setting
@@ -35,6 +35,12 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
     engine = get_engine(db_url)
     SQLModel.metadata.create_all(engine)
 
+    # Lightweight column migration for existing SQLite databases
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(models_cache)")).fetchall()}
+        if cols and "supports_tools" not in cols:
+            conn.execute(text("ALTER TABLE models_cache ADD COLUMN supports_tools BOOLEAN NOT NULL DEFAULT 1"))
+
     with Session(engine) as session:
         defaults = {
             "onboarding_completed": "false",
@@ -44,6 +50,10 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             "approval_mode": "ask",
             "theme": "dark",
             "font_size": "14",
+            "language": "ar",
+            "smart_forge_enabled": "true",
+            "hardware_profile_json": "",
+            "last_hardware_check": "",
         }
         for key, value in defaults.items():
             if session.get(Setting, key) is None:

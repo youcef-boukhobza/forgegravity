@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, ChevronDown, Loader2, Terminal, XCircle } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import type { ToolCallEntry } from "@/store/appStore";
 
 interface ToolCallCardProps {
@@ -8,26 +9,27 @@ interface ToolCallCardProps {
 }
 
 export function ToolCallCard({ toolCall }: ToolCallCardProps) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(toolCall.status === "error");
 
   const borderColor =
     toolCall.status === "error"
-      ? "border-l-[#F87171]"
+      ? "border-s-[#F87171]"
       : toolCall.status === "success"
-        ? "border-l-[#FF7A45]"
-        : "border-l-[#60A5FA]";
+        ? "border-s-[#FF7A45]"
+        : "border-s-[#60A5FA]";
 
   const argsPreview = Object.entries(toolCall.args)
     .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
     .join(" ");
 
   return (
-    <div className={`glass-surface overflow-hidden border-l-[3px] ${borderColor} !rounded-xl`}>
+    <div className={`glass-surface overflow-hidden border-s-[3px] ${borderColor} !rounded-xl`}>
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-white/[0.04]"
+        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-start transition hover:bg-white/[0.04]"
       >
         <div className="flex min-w-0 items-center gap-2.5">
           {toolCall.status === "running" ? (
@@ -65,8 +67,11 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
             transition={{ duration: 0.18 }}
             className="border-t border-white/[0.08] bg-[#0B0D14]/80"
           >
-            <pre className="max-h-72 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-[#D1D5DB]">
-              {toolCall.error ?? toolCall.result ?? "Running..."}
+            <pre
+              dir="ltr"
+              className="max-h-72 overflow-auto p-3.5 text-left font-mono text-[12px] leading-relaxed text-[#D1D5DB]"
+            >
+              {toolCall.error ?? toolCall.result ?? t("common.running")}
             </pre>
           </motion.div>
         )}

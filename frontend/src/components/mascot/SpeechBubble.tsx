@@ -20,7 +20,7 @@ export function SpeechBubble({ text, placement = "left", className = "" }: Speec
           {placement === "left" ? (
             <span
               aria-hidden="true"
-              className="absolute top-1/2 -right-1.5 h-3 w-3 -translate-y-1/2 rotate-45 border-t border-r border-white/15 bg-[#191C26]"
+              className="absolute top-1/2 -end-1.5 h-3 w-3 -translate-y-1/2 rotate-45 border-t border-e border-white/15 bg-[#191C26]"
             />
           ) : (
             <span

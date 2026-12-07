@@ -58,6 +58,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     async def handle_send_message(data: dict[str, Any]) -> None:
         chat_id = int(data.get("chat_id") or 0)
         text = str(data.get("text") or "").strip()
+        requested_model = str(data.get("model") or "").strip()
         if not text:
             await emit({"type": "error", "message": "Message text cannot be empty."})
             return
@@ -69,10 +70,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 if project is None or project.id is None:
                     await emit({"type": "error", "message": "No active project open."})
                     return
+                chosen_model = requested_model or get_setting(session, "selected_model", "")
                 chat = Chat(
                     project_id=project.id,
-                    title=text[:48],
-                    model=get_setting(session, "selected_model", "") or None,
+                    title=text[:40],
+                    model=chosen_model or None,
                 )
                 session.add(chat)
                 session.commit()
@@ -80,12 +82,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 chat_id = chat.id or 0
             else:
                 project = session.get(Project, chat.project_id)
+                if not chat.title or chat.title == "New Chat":
+                    chat.title = text[:40]
+                if requested_model and requested_model != chat.model:
+                    chat.model = requested_model
 
             if project is None:
                 await emit({"type": "error", "message": "Project not found."})
                 return
 
-            model = chat.model or get_setting(session, "selected_model", "")
+            model = requested_model or chat.model or get_setting(session, "selected_model", "")
             if not model:
                 await emit(
                     {
@@ -117,9 +123,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             user_msg = Message(chat_id=chat_id, role="user", content=text)
             session.add(user_msg)
             chat.updated_at = utc_now()
+            chat_title = chat.title
             session.commit()
 
             project_root = Path(project.path)
+
+        await emit({"type": "chat_meta", "chat_id": chat_id, "title": chat_title, "model": model})
 
         cancel_event = asyncio.Event()
         client = OllamaClient(host=ollama_url)

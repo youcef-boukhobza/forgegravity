@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { useTranslation } from "react-i18next";
 import { useMousePosition } from "@/lib/useMousePosition";
 import { spring } from "@/lib/motion";
 import type { MascotMood } from "@/store/appStore";
@@ -11,6 +12,7 @@ interface ForgeProps {
 }
 
 export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
+  const { t } = useTranslation();
   const uid = useId().replace(/:/g, "");
   const prefersReducedMotion = useReducedMotion();
   const mouse = useMousePosition(3);
@@ -85,7 +87,7 @@ export function Forge({ mood, size = 120, className = "" }: ForgeProps) {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={`overflow-visible select-none ${className}`}
-      aria-label={`Forge mascot (${mood})`}
+      aria-label={t("mascot.aria_label", { mood })}
       animate={bodyAnimate}
       transition={bodyTransition}
     >

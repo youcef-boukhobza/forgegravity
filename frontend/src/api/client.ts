@@ -1,3 +1,18 @@
+export interface HardwareProfile {
+  os: string;
+  gpu_name: string | null;
+  gpu_vendor: "nvidia" | "amd" | "apple" | null;
+  vram_total_gb: number | null;
+  vram_free_gb: number | null;
+  ram_total_gb: number;
+  ram_free_gb: number;
+  backend: "cuda" | "rocm" | "metal" | "cpu";
+  detection_source: string;
+  last_checked?: string;
+}
+
+export type FitClass = "perfect" | "tight" | "cpu_offload" | "too_big" | "no_tools";
+
 export interface OllamaModel {
   name: string;
   size_bytes: number;
@@ -5,14 +20,40 @@ export interface OllamaModel {
   parameter_size: string | null;
   family: string | null;
   quantization: string | null;
+  modified_at?: string | null;
+  modelfile_num_ctx?: number | null;
+  suggested_context: number;
+  estimated_vram_gb: number;
+  fit_class: FitClass;
+  fit_reason: string;
   recommended: boolean;
+  supports_tools: boolean;
+}
+
+export interface PullSuggestion {
+  command: string;
+  note: string;
+}
+
+export interface ModelsDiscoveryResponse {
+  models: OllamaModel[];
+  hardware: HardwareProfile;
+  pull_suggestions: PullSuggestion[];
+  url: string;
 }
 
 export interface OllamaStatus {
   connected: boolean;
   url: string;
   version: string | null;
-  models: OllamaModel[];
+  models: Array<{
+    name: string;
+    size_bytes: number;
+    size_gb: number;
+    parameter_size: string | null;
+    family: string | null;
+    quantization: string | null;
+  }>;
   error?: string;
 }
 
@@ -29,12 +70,33 @@ export interface OnboardingState {
   ollama_url: string;
   selected_model: string;
   context_length: number;
+  language: "ar" | "en" | "fr";
+  smart_forge_enabled: boolean;
   mascot: {
     first_visit_done: boolean;
     enabled: boolean;
     sounds: boolean;
     intensity: "low" | "normal" | "high";
   };
+}
+
+export interface ChatSummary {
+  id: number;
+  project_id: number;
+  title: string;
+  model: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendMessage {
+  id: number;
+  chat_id: number;
+  role: string;
+  content: string;
+  tool_calls_json: string | null;
+  tool_call_id: string | null;
+  created_at: string;
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -51,14 +113,29 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getOnboarding: () => apiFetch<OnboardingState>("/api/onboarding"),
+  getHardware: (refresh = false) =>
+    apiFetch<HardwareProfile>(`/api/hardware?refresh=${refresh ? "true" : "false"}`),
   checkOllamaStatus: (url?: string) =>
     apiFetch<OllamaStatus>(
       url ? `/api/ollama/status?url=${encodeURIComponent(url)}` : "/api/ollama/status"
     ),
+  getModels: (url?: string, refreshHardware = false) => {
+    const params = new URLSearchParams();
+    if (url) params.set("url", url);
+    if (refreshHardware) params.set("refresh_hardware", "true");
+    const qs = params.toString();
+    return apiFetch<ModelsDiscoveryResponse>(qs ? `/api/models?${qs}` : "/api/models");
+  },
+  smartRoute: (text: string, url?: string) =>
+    apiFetch<{ model: string | null; reason: string }>("/api/smart-route", {
+      method: "POST",
+      body: JSON.stringify({ text, url }),
+    }),
   completeOnboarding: (payload: {
     ollama_url: string;
     selected_model: string;
     context_length: number;
+    language?: string;
   }) =>
     apiFetch<{ ok: boolean }>("/api/onboarding/complete", {
       method: "POST",
@@ -75,9 +152,33 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
-  createChat: (project_id?: number, title = "New Chat") =>
-    apiFetch<{ id: number; project_id: number; title: string; model: string | null }>("/api/chats", {
+  listChats: (project_id?: number) =>
+    apiFetch<ChatSummary[]>(
+      project_id !== undefined ? `/api/chats?project_id=${project_id}` : "/api/chats"
+    ),
+  createChat: (project_id?: number, title = "New Chat", model?: string) =>
+    apiFetch<ChatSummary>("/api/chats", {
       method: "POST",
-      body: JSON.stringify({ project_id, title }),
+      body: JSON.stringify({ project_id, title, model }),
     }),
+  updateChat: (chatId: number, patch: { model?: string; title?: string }) =>
+    apiFetch<ChatSummary>(`/api/chats/${chatId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteChat: (chatId: number) =>
+    apiFetch<{ ok: boolean; deleted_id: number }>(`/api/chats/${chatId}`, {
+      method: "DELETE",
+    }),
+  bulkDeleteChats: (chatIds: number[]) =>
+    apiFetch<{ ok: boolean; deleted_count: number }>("/api/chats/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ chat_ids: chatIds }),
+    }),
+  resetChatContext: (chatId: number) =>
+    apiFetch<{ ok: boolean; chat_id: number }>(`/api/chats/${chatId}/reset`, {
+      method: "POST",
+    }),
+  getChatMessages: (chatId: number) =>
+    apiFetch<BackendMessage[]>(`/api/chats/${chatId}/messages`),
 };

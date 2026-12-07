@@ -6,10 +6,16 @@ A local, chat-first AI coding assistant powered entirely by **Ollama**. No cloud
 
 - **Python 3.11+**
 - **Node.js 20+**
-- **[Ollama](https://ollama.com/)** running locally (`http://localhost:11434`) with a coding model pulled, for example:
-  ```bash
-  ollama pull qwen2.5-coder:7b
-  ```
+- **[Ollama](https://ollama.com/)** running locally (`http://localhost:11434`) with a tool-calling coding model pulled.
+
+### Recommended Models (Tool Calling Supported)
+Forgegravity requires models with Ollama **tool calling** support (`capabilities: tools`):
+- `qwen2.5-coder:7b` (`ollama pull qwen2.5-coder:7b`)
+- `qwen3:*` (e.g. `qwen3:8b`, `qwen3:14b`)
+- `llama3.1:8b` (`ollama pull llama3.1:8b`)
+- `mistral-nemo` (`ollama pull mistral-nemo`)
+
+> Note: Models without tool calling (such as `deepseek-coder:6.7b`, `starcoder2:7b`, `codegemma:7b`, `yi-coder:9b`) are automatically flagged as unsupported (`no_tools`) in Forgegravity.
 
 ## Development Setup (M0)
 

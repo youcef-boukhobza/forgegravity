@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUp, AtSign, Paperclip, Square } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
@@ -13,6 +14,7 @@ interface ChatInputProps {
 }
 
 export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInputProps) {
+  const { t } = useTranslation();
   const [text, setText] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -36,21 +38,21 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
   };
 
   return (
-    <div className="sticky bottom-4 z-20 mx-auto w-full max-w-[800px] px-4 pt-2">
+    <div className="sticky bottom-4 z-20 mx-auto w-full max-w-[820px] px-4 pt-2">
       <form
         ref={formRef}
         onSubmit={handleSubmit}
         className="glass-elevated flex flex-col gap-2 p-3 !rounded-2xl transition focus-within:border-[#FF7A45]/45"
       >
         <label htmlFor="forge-chat-input" className="sr-only">
-          Message Forgegravity
+          {t("chat.input_label")}
         </label>
         <textarea
           id="forge-chat-input"
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask Forgegravity about your project… (e.g. list files in src)"
+          placeholder={t("chat.input_placeholder")}
           rows={1}
           disabled={disabled}
           className="forge-textarea resize-none bg-transparent px-1.5 py-1 text-[14px] text-[#E8EAED] placeholder:text-[#6B7280] focus:outline-none"
@@ -61,8 +63,8 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
             <GlassButton
               variant="ghost"
               size="icon"
-              aria-label="Attach file"
-              onClick={() => toast.info("File attachments arrive in M2.")}
+              aria-label={t("chat.attach_file")}
+              onClick={() => toast.info(t("chat.attachments_soon"))}
               className="h-8 w-8 rounded-lg"
             >
               <Paperclip className="h-4 w-4" />
@@ -70,8 +72,8 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
             <GlassButton
               variant="ghost"
               size="icon"
-              aria-label="Mention project file"
-              onClick={() => toast.info("@file autocomplete arrives in M2.")}
+              aria-label={t("chat.mention_file")}
+              onClick={() => toast.info(t("chat.mention_soon"))}
               className="h-8 w-8 rounded-lg"
             >
               <AtSign className="h-4 w-4" />
@@ -86,11 +88,11 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
                     variant="glass"
                     size="sm"
                     onClick={onCancel}
-                    aria-label="Stop generation"
+                    aria-label={t("chat.stop")}
                     className="border-[#F87171]/40 text-[#F87171] hover:bg-[#F87171]/15"
                   >
                     <Square className="h-3.5 w-3.5 fill-current" />
-                    <span>Stop</span>
+                    <span>{t("chat.stop")}</span>
                   </GlassButton>
                 </motion.div>
               ) : (
@@ -101,9 +103,9 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
                       variant="primary"
                       size="sm"
                       disabled={disabled}
-                      aria-label="Send message"
+                      aria-label={t("chat.send")}
                     >
-                      <span>Send</span>
+                      <span>{t("chat.send")}</span>
                       <ArrowUp className="h-3.5 w-3.5" />
                     </GlassButton>
                   </motion.div>
@@ -115,7 +117,7 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
       </form>
 
       <p className="mt-2 text-center text-[11.5px] text-[#6B7280]">
-        Enter to send · Shift+Enter for new line · Local Ollama only
+        {t("chat.input_hint")}
       </p>
     </div>
   );

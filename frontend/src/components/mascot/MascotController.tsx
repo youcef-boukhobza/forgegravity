@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AnimatePresence, motion } from "framer-motion";
 import { Eye, EyeOff, Info, RotateCcw, Sparkles } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Forge } from "@/components/mascot/Forge";
 import { SpeechBubble } from "@/components/mascot/SpeechBubble";
@@ -9,7 +10,12 @@ import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp, scaleIn, spring } from "@/lib/motion";
 import { useAppStore } from "@/store/appStore";
 
-export function MascotController() {
+interface MascotControllerProps {
+  onOpenSettings?: () => void;
+}
+
+export function MascotController({ onOpenSettings }: MascotControllerProps) {
+  const { t } = useTranslation();
   const {
     mascotMood,
     mascotEnabled,
@@ -50,16 +56,16 @@ export function MascotController() {
     return (
       <motion.div
         {...fadeUp}
-        className="fixed right-6 bottom-6 z-40"
+        className="fixed end-6 bottom-6 z-40"
       >
         <GlassButton
           variant="glass"
           size="sm"
           onClick={() => setMascotEnabled(true)}
-          aria-label="Show Forge mascot"
+          aria-label={t("mascot.show_forge")}
         >
           <Eye className="h-3.5 w-3.5 text-[#FF7A45]" />
-          <span>Show Forge</span>
+          <span>{t("mascot.show_forge")}</span>
         </GlassButton>
       </motion.div>
     );
@@ -90,17 +96,16 @@ export function MascotController() {
             <Forge mood="wave" size={220} />
           </motion.div>
 
-          <div className="glass-surface mt-3 w-full px-5 py-4 text-left !rounded-2xl">
-            <h1 id="forge-welcome-title" className="mb-2 flex items-center gap-2 text-lg font-semibold text-white">
+          <div className="glass-surface mt-3 w-full px-5 py-4 text-start !rounded-2xl">
+            <h1
+              id="forge-welcome-title"
+              className="mb-2 flex items-center gap-2 text-lg font-semibold text-white"
+            >
               <Sparkles className="h-4 w-4 text-[#FF7A45]" />
-              Hey there — I&apos;m Forge!
+              {t("mascot.welcome_title")}
             </h1>
             <p className="text-[14px] leading-relaxed text-[#D1D5DB]">
-              Welcome to <span className="font-semibold text-[#FF9E6E]">Forgegravity</span>, your 100% local AI
-              coding partner. Everything runs right on your machine via Ollama — zero cloud calls, zero tracking.
-              I can inspect your project directories, read files, and search code safely inside your workspace.
-              Whenever you&apos;re ready, send your first prompt and I&apos;ll tuck myself into the corner while
-              we work!
+              {t("mascot.welcome_body")}
             </p>
           </div>
 
@@ -112,7 +117,7 @@ export function MascotController() {
               onClick={completeFirstVisitWelcome}
               className="w-full sm:w-auto"
             >
-              Let&apos;s get started!
+              {t("mascot.lets_start")}
             </GlassButton>
           </div>
         </motion.div>
@@ -127,7 +132,7 @@ export function MascotController() {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.85, y: 20 }}
             transition={spring}
-            className="fixed right-6 bottom-6 z-40 flex items-center gap-3"
+            className="fixed end-4 bottom-4 z-40 flex items-center gap-3"
           >
             <SpeechBubble text={mascotBubble} placement="left" />
 
@@ -136,7 +141,7 @@ export function MascotController() {
                 <motion.button
                   layoutId="forge-mascot-shell"
                   type="button"
-                  aria-label="Interact with Forge mascot"
+                  aria-label={t("mascot.interact_aria")}
                   onClick={() => setPopoverOpen((v) => !v)}
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.96 }}
@@ -145,7 +150,7 @@ export function MascotController() {
                 >
                   <Forge
                     mood={mascotMood}
-                    size={mascotMood === "peek" ? 80 : 110}
+                    size={mascotMood === "peek" ? 56 : 76}
                   />
                 </motion.button>
               </Popover.Trigger>
@@ -162,13 +167,13 @@ export function MascotController() {
                     onClick={() => {
                       setPopoverOpen(false);
                       setMascotMood("talking");
-                      setMascotBubble("I'm Forge — your local anvil-forged coding companion powered by Ollama!");
+                      setMascotBubble(t("mascot.who_am_i_bubble"));
                       window.setTimeout(() => setMascotMood("peek"), 3800);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#E8EAED] transition hover:bg-white/[0.07]"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-[13px] text-[#E8EAED] transition hover:bg-white/[0.07]"
                   >
                     <Info className="h-4 w-4 text-[#FF7A45]" />
-                    <span>Who am I?</span>
+                    <span>{t("mascot.who_am_i")}</span>
                   </button>
 
                   <button
@@ -177,22 +182,26 @@ export function MascotController() {
                       setPopoverOpen(false);
                       replayWelcomeTour();
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#E8EAED] transition hover:bg-white/[0.07]"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-[13px] text-[#E8EAED] transition hover:bg-white/[0.07]"
                   >
                     <RotateCcw className="h-4 w-4 text-[#60A5FA]" />
-                    <span>Replay Welcome Tour</span>
+                    <span>{t("mascot.replay_tour")}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
                       setPopoverOpen(false);
-                      toast.info("Full Settings modal arrives in M2. Use Setup in the TopBar to switch models.");
+                      if (onOpenSettings) {
+                        onOpenSettings();
+                      } else {
+                        toast.info(t("mascot.open_settings_hint"));
+                      }
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#E8EAED] transition hover:bg-white/[0.07]"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-[13px] text-[#E8EAED] transition hover:bg-white/[0.07]"
                   >
                     <Sparkles className="h-4 w-4 text-[#FBBF24]" />
-                    <span>Settings</span>
+                    <span>{t("mascot.model_hardware")}</span>
                   </button>
 
                   <div className="my-1 h-px bg-white/10" />
@@ -203,10 +212,10 @@ export function MascotController() {
                       setPopoverOpen(false);
                       setMascotEnabled(false);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[#9CA3AF] transition hover:bg-white/[0.07] hover:text-[#F87171]"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-[13px] text-[#9CA3AF] transition hover:bg-white/[0.07] hover:text-[#F87171]"
                   >
                     <EyeOff className="h-4 w-4" />
-                    <span>Hide Forge</span>
+                    <span>{t("mascot.hide_forge")}</span>
                   </button>
                 </Popover.Content>
               </Popover.Portal>

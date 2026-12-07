@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "forgegravity"
 version = "0.1.0"
 description = "Local AI Coding Agent powered by Ollama"
-readme = "../README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -16,6 +15,9 @@ dependencies = [
     "httpx>=0.27.0",
     "sqlmodel>=0.0.22",
     "pydantic-settings>=2.6.0",
+    "nvidia-ml-py>=12.560.30",
+    "psutil>=5.9.0",
+    "amdsmi>=6.0.0; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]

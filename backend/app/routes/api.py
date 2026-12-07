@@ -1,25 +1,32 @@
-"""REST endpoints for health, Ollama status, projects, chats, settings, and onboarding."""
+"""REST endpoints for health, hardware, Ollama models, projects, chats, settings, and onboarding."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
+from app.agent.loop import smart_route
 from app.db import get_session, get_setting, set_setting
-from app.models import Chat, MascotState, Message, Project, utc_now
+from app.hardware import HardwareProfile, detect_hardware, serialize_hardware_profile
+from app.models import Chat, ChatFile, MascotState, Message, ModelCache, Project, utc_now
 from app.ollama_client import OllamaClient
+from app.recommender import recommend_models, suggest_pull_commands
 
 router = APIRouter(prefix="/api")
+
+_VALID_LANGUAGES = {"ar", "en", "fr"}
 
 
 class OnboardingCompleteRequest(BaseModel):
     ollama_url: str
     selected_model: str
     context_length: int = 32768
+    language: str = "ar"
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -32,6 +39,8 @@ class SettingsUpdateRequest(BaseModel):
     mascot_sounds: bool | None = None
     mascot_intensity: str | None = None
     first_visit_done: bool | None = None
+    language: str | None = None
+    smart_forge_enabled: bool | None = None
 
 
 class ProjectOpenRequest(BaseModel):
@@ -41,11 +50,52 @@ class ProjectOpenRequest(BaseModel):
 class ChatCreateRequest(BaseModel):
     project_id: int | None = None
     title: str = "New Chat"
+    model: str | None = None
+
+
+class ChatUpdateRequest(BaseModel):
+    model: str | None = None
+    title: str | None = None
+
+
+class BulkDeleteChatsRequest(BaseModel):
+    chat_ids: list[int]
+
+
+class SmartRouteRequest(BaseModel):
+    text: str
+    url: str | None = None
+
+
+def _get_or_detect_hardware(session: Session, refresh: bool = False) -> HardwareProfile:
+    cached_raw = get_setting(session, "hardware_profile_json", "")
+    if not refresh and cached_raw:
+        try:
+            return HardwareProfile.from_dict(json.loads(cached_raw))
+        except Exception:
+            pass
+
+    ollama_url = get_setting(session, "ollama_url", "http://localhost:11434")
+    profile = detect_hardware(ollama_url=ollama_url)
+    set_setting(session, "hardware_profile_json", serialize_hardware_profile(profile))
+    set_setting(session, "last_hardware_check", utc_now().isoformat())
+    return profile
 
 
 @router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "app": "forgegravity"}
+
+
+@router.get("/hardware")
+def get_hardware(
+    refresh: bool = False,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    profile = _get_or_detect_hardware(session, refresh=refresh)
+    data = profile.to_dict()
+    data["last_checked"] = get_setting(session, "last_hardware_check", "")
+    return data
 
 
 @router.get("/ollama/status")
@@ -70,15 +120,77 @@ async def ollama_status(
 @router.get("/models")
 async def list_models(
     url: str | None = None,
+    refresh_hardware: bool = False,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     target_url = (url or get_setting(session, "ollama_url", "http://localhost:11434")).strip()
+    hardware = _get_or_detect_hardware(session, refresh=refresh_hardware)
     client = OllamaClient(host=target_url)
+
     try:
-        models = await client.list_models()
-        return {"models": models, "url": target_url}
+        raw_models = await client.list_models(include_show=True)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Failed to connect to Ollama: {exc}") from exc
+
+    classified = recommend_models(raw_models, hardware)
+
+    # Rebuild models_cache in SQLite
+    session.exec(delete(ModelCache))
+    now = utc_now()
+    for item in classified:
+        session.add(
+            ModelCache(
+                name=item.name,
+                size_bytes=item.size_bytes,
+                parameter_size=item.parameter_size,
+                quantization=item.quantization,
+                estimated_vram_gb=item.estimated_vram_gb,
+                fit_class=item.fit_class,
+                suggested_context=item.suggested_context,
+                supports_tools=item.supports_tools,
+                last_seen=now,
+            )
+        )
+    session.commit()
+
+    return {
+        "models": [m.to_dict() for m in classified],
+        "hardware": hardware.to_dict(),
+        "pull_suggestions": suggest_pull_commands(hardware),
+        "url": target_url,
+    }
+
+
+@router.post("/smart-route")
+async def route_smart_model(
+    payload: SmartRouteRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    target_url = (payload.url or get_setting(session, "ollama_url", "http://localhost:11434")).strip()
+    hardware = _get_or_detect_hardware(session, refresh=False)
+    client = OllamaClient(host=target_url)
+
+    candidates: list[Any] = []
+    try:
+        raw_models = await client.list_models(include_show=True)
+        candidates = recommend_models(raw_models, hardware)
+    except Exception:
+        cached = list(session.exec(select(ModelCache)).all())
+        candidates = [
+            {
+                "name": c.name,
+                "size_bytes": c.size_bytes,
+                "parameter_size": c.parameter_size,
+                "fit_class": c.fit_class,
+                "supports_tools": c.supports_tools,
+            }
+            for c in cached
+        ]
+
+    chosen, reason = smart_route(payload.text, candidates)
+    if not chosen:
+        chosen = get_setting(session, "selected_model", "") or None
+    return {"model": chosen, "reason": reason}
 
 
 @router.get("/onboarding")
@@ -89,6 +201,8 @@ def get_onboarding_status(session: Session = Depends(get_session)) -> dict[str, 
         "ollama_url": get_setting(session, "ollama_url", "http://localhost:11434"),
         "selected_model": get_setting(session, "selected_model", ""),
         "context_length": int(get_setting(session, "context_length", "32768")),
+        "language": get_setting(session, "language", "ar"),
+        "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
         "mascot": {
             "first_visit_done": mascot.first_visit_done,
             "enabled": mascot.enabled,
@@ -103,9 +217,13 @@ def complete_onboarding(
     payload: OnboardingCompleteRequest,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
+    lang = payload.language.strip().lower()
+    if lang not in _VALID_LANGUAGES:
+        lang = "ar"
     set_setting(session, "ollama_url", payload.ollama_url.strip())
     set_setting(session, "selected_model", payload.selected_model.strip())
     set_setting(session, "context_length", str(max(1024, payload.context_length)))
+    set_setting(session, "language", lang)
     set_setting(session, "onboarding_completed", "true")
     return {"ok": True}
 
@@ -113,6 +231,7 @@ def complete_onboarding(
 @router.get("/settings")
 def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
     mascot = session.get(MascotState, 1) or MascotState(id=1)
+    hw = _get_or_detect_hardware(session, refresh=False)
     return {
         "ollama_url": get_setting(session, "ollama_url", "http://localhost:11434"),
         "selected_model": get_setting(session, "selected_model", ""),
@@ -121,6 +240,10 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
         "onboarding_completed": get_setting(session, "onboarding_completed", "false") == "true",
         "theme": get_setting(session, "theme", "dark"),
         "font_size": int(get_setting(session, "font_size", "14")),
+        "language": get_setting(session, "language", "ar"),
+        "smart_forge_enabled": get_setting(session, "smart_forge_enabled", "true") == "true",
+        "hardware_profile": hw.to_dict(),
+        "last_hardware_check": get_setting(session, "last_hardware_check", ""),
         "mascot": {
             "first_visit_done": mascot.first_visit_done,
             "enabled": mascot.enabled,
@@ -145,6 +268,12 @@ def update_settings(
         set_setting(session, "approval_mode", payload.approval_mode)
     if payload.onboarding_completed is not None:
         set_setting(session, "onboarding_completed", "true" if payload.onboarding_completed else "false")
+    if payload.language is not None:
+        lang = payload.language.strip().lower()
+        if lang in _VALID_LANGUAGES:
+            set_setting(session, "language", lang)
+    if payload.smart_forge_enabled is not None:
+        set_setting(session, "smart_forge_enabled", "true" if payload.smart_forge_enabled else "false")
 
     mascot = session.get(MascotState, 1)
     if mascot is None:
@@ -216,15 +345,74 @@ def create_chat(
             raise HTTPException(status_code=400, detail="No active project found.")
         project_id = first_project.id
 
+    chosen_model = (payload.model or "").strip() or get_setting(session, "selected_model", "") or None
     chat = Chat(
         project_id=project_id,
-        title=payload.title or "New Chat",
-        model=get_setting(session, "selected_model", "") or None,
+        title=(payload.title or "New Chat")[:40],
+        model=chosen_model,
     )
     session.add(chat)
     session.commit()
     session.refresh(chat)
     return chat
+
+
+@router.patch("/chats/{chat_id}")
+def update_chat(
+    chat_id: int,
+    payload: ChatUpdateRequest,
+    session: Session = Depends(get_session),
+) -> Chat:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    if payload.model is not None:
+        chat.model = payload.model.strip() or None
+    if payload.title is not None:
+        chat.title = payload.title.strip()[:40] or chat.title
+    chat.updated_at = utc_now()
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    return chat
+
+
+@router.delete("/chats/{chat_id}")
+def delete_chat(chat_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    session.exec(delete(Message).where(Message.chat_id == chat_id))
+    session.exec(delete(ChatFile).where(ChatFile.chat_id == chat_id))
+    session.delete(chat)
+    session.commit()
+    return {"ok": True, "deleted_id": chat_id}
+
+
+@router.post("/chats/bulk-delete")
+def bulk_delete_chats(
+    payload: BulkDeleteChatsRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    if not payload.chat_ids:
+        return {"ok": True, "deleted_count": 0}
+    session.exec(delete(Message).where(Message.chat_id.in_(payload.chat_ids)))
+    session.exec(delete(ChatFile).where(ChatFile.chat_id.in_(payload.chat_ids)))
+    result = session.exec(delete(Chat).where(Chat.id.in_(payload.chat_ids)))
+    session.commit()
+    return {"ok": True, "deleted_count": int(result.rowcount or 0)}
+
+
+@router.post("/chats/{chat_id}/reset")
+def reset_chat_context(chat_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    session.exec(delete(Message).where(Message.chat_id == chat_id))
+    chat.updated_at = utc_now()
+    session.add(chat)
+    session.commit()
+    return {"ok": True, "chat_id": chat_id}
 
 
 @router.get("/chats/{chat_id}/messages")

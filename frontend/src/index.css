@@ -103,3 +103,58 @@ dialog::backdrop {
     linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
   background-size: 8px 8px;
 }
+
+/* Native <details> accordion styling per modern-web-guidance */
+details.forge-group > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.forge-group > summary::-webkit-details-marker {
+  display: none;
+}
+details.forge-group > summary .forge-chevron {
+  transition: transform 0.2s ease;
+}
+details.forge-group[open] > summary .forge-chevron {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  details.forge-group > summary .forge-chevron {
+    transition: none;
+  }
+}
+
+/* Native <progress> bar styling per modern-web-guidance */
+progress.forge-vram-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  --progress-fill: #FF7A45;
+}
+progress.forge-vram-progress[data-level="warn"] {
+  --progress-fill: #FBBF24;
+}
+progress.forge-vram-progress[data-level="danger"] {
+  --progress-fill: #F87171;
+}
+progress.forge-vram-progress[data-level="ok"] {
+  --progress-fill: #4ADE80;
+}
+progress.forge-vram-progress::-webkit-progress-bar {
+  background: transparent;
+}
+progress.forge-vram-progress::-webkit-progress-value {
+  background: var(--progress-fill);
+  border-radius: 999px;
+  transition: inline-size 0.25s ease;
+}
+progress.forge-vram-progress::-moz-progress-bar {
+  background: var(--progress-fill);
+  border-radius: 999px;
+  transition: inline-size 0.25s ease;
+}
+

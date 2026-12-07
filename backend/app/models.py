@@ -68,3 +68,18 @@ class MascotState(SQLModel, table=True):
     enabled: bool = True
     sounds: bool = False
     intensity: str = "normal"  # low | normal | high
+
+
+class ModelCache(SQLModel, table=True):
+    __tablename__ = "models_cache"
+
+    name: str = Field(primary_key=True)
+    size_bytes: int
+    parameter_size: Optional[str] = None
+    quantization: Optional[str] = None
+    estimated_vram_gb: float
+    fit_class: str
+    suggested_context: int
+    supports_tools: bool = True
+    last_seen: datetime = Field(default_factory=utc_now)
+

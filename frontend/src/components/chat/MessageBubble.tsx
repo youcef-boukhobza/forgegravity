@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { Check, Copy, Flame, User } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
 import { fadeUp } from "@/lib/motion";
 import type { ChatMessageItem } from "@/store/appStore";
@@ -10,6 +11,7 @@ interface MessageBubbleProps {
 }
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -23,10 +25,10 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
   };
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-white/10 bg-[#0D1117]">
+    <div dir="ltr" className="my-2.5 overflow-hidden rounded-xl border border-white/10 bg-[#0D1117] text-left">
       <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.03] px-3 py-1.5">
         <span className="font-mono text-[11px] uppercase tracking-wider text-[#9CA3AF]">
-          {lang || "code"}
+          {lang || t("common.code")}
         </span>
         <button
           type="button"
@@ -34,7 +36,7 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
           className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[#9CA3AF] transition hover:bg-white/10 hover:text-white"
         >
           {copied ? <Check className="h-3 w-3 text-[#4ADE80]" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
+          <span>{copied ? t("common.copied") : t("common.copy")}</span>
         </button>
       </div>
       <pre className="overflow-x-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-[#E6EDF3]">
@@ -61,10 +63,10 @@ function RichContent({ text, isStreaming }: { text: string; isStreaming?: boolea
         if (!part.trim()) return null;
 
         return (
-          <p key={idx} className="whitespace-pre-wrap break-words">
+          <p key={idx} dir="auto" className="whitespace-pre-wrap break-words">
             {part}
             {isStreaming && idx === parts.length - 1 && (
-              <span className="streaming-caret ml-0.5" aria-hidden="true">
+              <span className="streaming-caret ms-0.5" aria-hidden="true">
                 ▍
               </span>
             )}
@@ -85,7 +87,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     return (
       <motion.div {...fadeUp} className="flex justify-end">
         <div className="glass-surface flex max-w-[82%] items-start gap-2.5 !rounded-2xl px-4 py-3">
-          <p className="whitespace-pre-wrap break-words text-[14px] text-[#E8EAED]">
+          <p dir="auto" className="whitespace-pre-wrap break-words text-[14px] text-[#E8EAED]">
             {message.content}
           </p>
           <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-[#9CA3AF]">

@@ -1,4 +1,6 @@
 import { create } from "zustand";
+import type { ChatSummary, HardwareProfile, OllamaModel } from "@/api/client";
+import type { SupportedLanguage } from "@/i18n";
 
 export type MascotMood =
   | "idle"
@@ -34,8 +36,15 @@ interface AppStoreState {
   ollamaUrl: string;
   selectedModel: string;
   contextLength: number;
+  hardwareProfile: HardwareProfile | null;
   activeProject: { id: number; name: string; path: string } | null;
   activeChatId: number | null;
+  activeChatModel: string | null;
+  chats: ChatSummary[];
+  availableModels: OllamaModel[];
+  language: SupportedLanguage;
+  smartForgeEnabled: boolean;
+  sidebarOpen: boolean;
   wsConnected: boolean;
   isStreaming: boolean;
   messages: ChatMessageItem[];
@@ -54,9 +63,19 @@ interface AppStoreState {
     ollamaUrl?: string;
     selectedModel?: string;
     contextLength?: number;
+    language?: SupportedLanguage;
+    smartForgeEnabled?: boolean;
   }) => void;
+  setHardwareProfile: (hardware: HardwareProfile | null) => void;
   setActiveProject: (project: { id: number; name: string; path: string } | null) => void;
   setActiveChatId: (chatId: number | null) => void;
+  setActiveChatModel: (model: string | null) => void;
+  setChats: (chats: ChatSummary[]) => void;
+  setAvailableModels: (models: OllamaModel[]) => void;
+  setLanguage: (language: SupportedLanguage) => void;
+  setSmartForgeEnabled: (enabled: boolean) => void;
+  setSidebarOpen: (open: boolean) => void;
+  setMessages: (messages: ChatMessageItem[]) => void;
   setWsConnected: (connected: boolean) => void;
   setIsStreaming: (streaming: boolean) => void;
 
@@ -91,14 +110,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   const enabled = getInitialBool(localStorage, "forge.enabled", true);
   const firstVisitDone = getInitialBool(localStorage, "forge.firstVisit", false);
   const sessionDismissed = getInitialBool(sessionStorage, "forge.dismissed", false);
+  const smartForgeInitial = getInitialBool(localStorage, "forge.smartForge", true);
+  const langRaw = (() => {
+    try {
+      const v = localStorage.getItem("forge.language");
+      return v === "en" || v === "fr" ? v : "ar";
+    } catch {
+      return "ar";
+    }
+  })() as SupportedLanguage;
 
   return {
     onboardingCompleted: null,
     ollamaUrl: "http://localhost:11434",
     selectedModel: "",
     contextLength: 32768,
+    hardwareProfile: null,
     activeProject: null,
     activeChatId: null,
+    activeChatModel: null,
+    chats: [],
+    availableModels: [],
+    language: langRaw,
+    smartForgeEnabled: smartForgeInitial,
+    sidebarOpen: true,
     wsConnected: false,
     isStreaming: false,
     messages: [],
@@ -112,8 +147,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     hasSentFirstSessionMessage: false,
 
     setConfig: (patch) => set((s) => ({ ...s, ...patch })),
+    setHardwareProfile: (hardwareProfile) => set({ hardwareProfile }),
     setActiveProject: (activeProject) => set({ activeProject }),
     setActiveChatId: (activeChatId) => set({ activeChatId }),
+    setActiveChatModel: (activeChatModel) => set({ activeChatModel }),
+    setChats: (chats) => set({ chats }),
+    setAvailableModels: (availableModels) => set({ availableModels }),
+    setLanguage: (language) => {
+      try {
+        localStorage.setItem("forge.language", language);
+      } catch {
+        // ignore
+      }
+      set({ language });
+    },
+    setSmartForgeEnabled: (smartForgeEnabled) => {
+      try {
+        localStorage.setItem("forge.smartForge", String(smartForgeEnabled));
+      } catch {
+        // ignore
+      }
+      set({ smartForgeEnabled });
+    },
+    setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+    setMessages: (messages) => set({ messages, isStreaming: false }),
     setWsConnected: (wsConnected) => set({ wsConnected }),
     setIsStreaming: (isStreaming) => set({ isStreaming }),
 

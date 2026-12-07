@@ -1,24 +1,34 @@
 import { useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "framer-motion";
+import { useTranslation } from "react-i18next";
 import { Toaster } from "sonner";
 import { api } from "@/api/client";
 import { forgeWs } from "@/api/ws";
+import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatView } from "@/components/chat/ChatView";
 import { TopBar } from "@/components/chat/TopBar";
 import { MascotController } from "@/components/mascot/MascotController";
 import { OnboardingWizard } from "@/components/onboarding/OnboardingWizard";
+import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
 import { AmbientBackground } from "@/components/ui/AmbientBackground";
 import { useAppStore, type MascotMood } from "@/store/appStore";
 
 const queryClient = new QueryClient();
 
 function ForgeAppShell() {
+  const { t, i18n } = useTranslation();
   const {
     onboardingCompleted,
+    language,
     setConfig,
+    setLanguage,
+    setHardwareProfile,
     setActiveProject,
     setActiveChatId,
+    setActiveChatModel,
+    setChats,
+    setAvailableModels,
     setWsConnected,
     appendToken,
     addToolCall,
@@ -29,31 +39,76 @@ function ForgeAppShell() {
   } = useAppStore();
 
   const [forceWizard, setForceWizard] = useState(false);
+  const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
 
-  // Initial bootstrap: fetch onboarding status + active project
+  // Initial bootstrap: fetch onboarding status + active project + hardware profile
+  // Always opens on a fresh empty chat (never auto-opens an old chat)
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const [onboarding, projects] = await Promise.all([
+        const [onboarding, projects, hardware] = await Promise.all([
           api.getOnboarding(),
           api.getProjects(),
+          api.getHardware(false),
         ]);
         if (!active) return;
+
+        const lang = onboarding.language || "ar";
+        if (i18n.language !== lang) {
+          await i18n.changeLanguage(lang);
+        }
+        setLanguage(lang);
 
         setConfig({
           onboardingCompleted: onboarding.onboarding_completed,
           ollamaUrl: onboarding.ollama_url,
           selectedModel: onboarding.selected_model,
           contextLength: onboarding.context_length,
+          language: lang,
+          smartForgeEnabled: onboarding.smart_forge_enabled ?? true,
         });
+        setHardwareProfile(hardware);
 
+        let projectId: number | undefined;
         if (projects.length > 0) {
+          projectId = projects[0].id;
           setActiveProject({
             id: projects[0].id,
             name: projects[0].name,
             path: projects[0].path,
           });
+        }
+
+        // Load chats for sidebar and models for TopBar dropdown without opening any old chat
+        const [chatList, modelDiscovery] = await Promise.allSettled([
+          api.listChats(projectId),
+          api.getModels(onboarding.ollama_url, false),
+        ]);
+        if (!active) return;
+
+        if (chatList.status === "fulfilled") {
+          setChats(chatList.value);
+        }
+        if (modelDiscovery.status === "fulfilled") {
+          setAvailableModels(modelDiscovery.value.models);
+          const currentSelected = onboarding.selected_model;
+          const selectedMeta = modelDiscovery.value.models.find(
+            (m) => m.name === currentSelected
+          );
+          if (!selectedMeta || selectedMeta.supports_tools === false) {
+            const bestToolModel =
+              modelDiscovery.value.models.find(
+                (m) => m.recommended && m.supports_tools !== false
+              ) ??
+              modelDiscovery.value.models.find((m) => m.supports_tools !== false);
+            if (bestToolModel) {
+              setConfig({
+                selectedModel: bestToolModel.name,
+                contextLength: bestToolModel.suggested_context,
+              });
+            }
+          }
         }
       } catch {
         if (!active) return;
@@ -64,7 +119,35 @@ function ForgeAppShell() {
     return () => {
       active = false;
     };
-  }, [setConfig, setActiveProject]);
+  }, [
+    i18n,
+    setLanguage,
+    setConfig,
+    setHardwareProfile,
+    setActiveProject,
+    setChats,
+    setAvailableModels,
+  ]);
+
+  // Refresh chats & models when wizard finishes
+  const handleWizardComplete = async () => {
+    setForceWizard(false);
+    const state = useAppStore.getState();
+    try {
+      const [chatList, modelDiscovery] = await Promise.allSettled([
+        api.listChats(state.activeProject?.id),
+        api.getModels(state.ollamaUrl, false),
+      ]);
+      if (chatList.status === "fulfilled") {
+        setChats(chatList.value);
+      }
+      if (modelDiscovery.status === "fulfilled") {
+        setAvailableModels(modelDiscovery.value.models);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   // Connect WebSocket once onboarding is done
   useEffect(() => {
@@ -74,6 +157,14 @@ function ForgeAppShell() {
     const unsubStatus = forgeWs.onStatus((connected) => setWsConnected(connected));
     const unsubEvents = forgeWs.onEvent((evt) => {
       switch (evt.type) {
+        case "chat_meta":
+          setActiveChatId(evt.chat_id);
+          setActiveChatModel(evt.model);
+          void api
+            .listChats(useAppStore.getState().activeProject?.id)
+            .then((list) => setChats(list))
+            .catch(() => {});
+          break;
         case "token":
           setActiveChatId(evt.chat_id);
           appendToken(evt.delta);
@@ -100,6 +191,10 @@ function ForgeAppShell() {
         case "done":
           setActiveChatId(evt.chat_id);
           finishAssistantMessage();
+          void api
+            .listChats(useAppStore.getState().activeProject?.id)
+            .then((list) => setChats(list))
+            .catch(() => {});
           break;
       }
     });
@@ -113,6 +208,8 @@ function ForgeAppShell() {
     forceWizard,
     setWsConnected,
     setActiveChatId,
+    setActiveChatModel,
+    setChats,
     appendToken,
     addToolCall,
     resolveToolCall,
@@ -130,18 +227,36 @@ function ForgeAppShell() {
       {onboardingCompleted === null ? (
         <div className="relative z-10 flex min-h-screen items-center justify-center">
           <div className="glass-surface px-5 py-3 text-[13.5px] text-[#9CA3AF]">
-            Heating up Forgegravity…
+            {t("app.heating_up")}
           </div>
         </div>
       ) : showOnboarding ? (
-        <OnboardingWizard onComplete={() => setForceWizard(false)} />
+        <OnboardingWizard onComplete={() => void handleWizardComplete()} />
       ) : (
         <>
-          <TopBar onOpenSetup={() => setForceWizard(true)} />
-          <ChatView />
-          <MascotController />
+          <TopBar
+            onOpenSetup={() => setForceWizard(true)}
+            onOpenModelSettings={() => setModelSettingsOpen(true)}
+          />
+          <div className="relative z-10 flex min-h-[calc(100vh-76px)] items-start gap-2">
+            <ChatSidebar />
+            <ChatView onOpenModelSettings={() => setModelSettingsOpen(true)} />
+          </div>
+          <MascotController onOpenSettings={() => setModelSettingsOpen(true)} />
+          <ModelSettingsDialog
+            open={modelSettingsOpen}
+            onClose={() => setModelSettingsOpen(false)}
+          />
         </>
       )}
+
+      <Toaster
+        theme="dark"
+        position={language === "ar" ? "top-left" : "top-right"}
+        toastOptions={{
+          className: "glass-elevated !text-[#E8EAED] !border-white/15",
+        }}
+      />
     </div>
   );
 }
@@ -151,13 +266,6 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <MotionConfig reducedMotion="user">
         <ForgeAppShell />
-        <Toaster
-          theme="dark"
-          position="top-right"
-          toastOptions={{
-            className: "glass-elevated !text-[#E8EAED] !border-white/15",
-          }}
-        />
       </MotionConfig>
     </QueryClientProvider>
   );

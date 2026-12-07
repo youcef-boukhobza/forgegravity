@@ -1,36 +1,44 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Cpu,
-  Flame,
+  Globe,
   RefreshCw,
-  Terminal,
   XCircle,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, type OllamaStatus } from "@/api/client";
 import { Forge } from "@/components/mascot/Forge";
+import { ModelPickerPanel } from "@/components/models/ModelPickerPanel";
 import { GlassButton } from "@/components/ui/GlassButton";
-import { fadeUp, scaleIn, spring, stagger } from "@/lib/motion";
-import { extractModelBillionSize } from "@/lib/utils";
+import type { SupportedLanguage } from "@/i18n";
+import { fadeUp, scaleIn, spring } from "@/lib/motion";
 import { useAppStore, type MascotMood } from "@/store/appStore";
 
 interface OnboardingWizardProps {
   onComplete: () => void;
 }
 
+const LANGUAGES: Array<{ code: SupportedLanguage; labelKey: string }> = [
+  { code: "ar", labelKey: "settings.language_ar" },
+  { code: "en", labelKey: "settings.language_en" },
+  { code: "fr", labelKey: "settings.language_fr" },
+];
+
 export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
-  const { ollamaUrl, selectedModel, contextLength, setConfig } = useAppStore();
+  const { t, i18n } = useTranslation();
+  const { ollamaUrl, selectedModel, contextLength, language, setConfig, setLanguage } =
+    useAppStore();
 
   const [step, setStep] = useState<1 | 2>(1);
   const [urlInput, setUrlInput] = useState(ollamaUrl || "http://localhost:11434");
   const [checking, setChecking] = useState(true);
   const [status, setStatus] = useState<OllamaStatus | null>(null);
   const [chosenModel, setChosenModel] = useState(selectedModel || "");
-  const [ctxInput, setCtxInput] = useState(contextLength || 32768);
+  const [ctxInput, setCtxInput] = useState(contextLength || 16384);
+  const [discoveringModels, setDiscoveringModels] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const checkConnection = async (targetUrl?: string) => {
@@ -38,17 +46,13 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
     try {
       const res = await api.checkOllamaStatus(targetUrl ?? urlInput);
       setStatus(res);
-      if (res.connected && res.models.length > 0 && !chosenModel) {
-        const rec = res.models.find((m) => m.recommended) ?? res.models[0];
-        setChosenModel(rec.name);
-      }
     } catch (err) {
       setStatus({
         connected: false,
         url: targetUrl ?? urlInput,
         version: null,
         models: [],
-        error: err instanceof Error ? err.message : "Could not reach backend",
+        error: err instanceof Error ? err.message : t("errors.backend_unreachable"),
       });
     } finally {
       setChecking(false);
@@ -60,6 +64,16 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleLanguageChange = async (lang: SupportedLanguage) => {
+    await i18n.changeLanguage(lang);
+    setLanguage(lang);
+    try {
+      await api.updateSettings({ language: lang });
+    } catch {
+      // backend might be unavailable during offline onboarding
+    }
+  };
+
   const forgeMood: MascotMood =
     step === 1
       ? checking
@@ -67,9 +81,11 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         : status?.connected
           ? "happy"
           : "confused"
-      : chosenModel
-        ? "happy"
-        : "thinking";
+      : discoveringModels
+        ? "thinking"
+        : chosenModel
+          ? "happy"
+          : "thinking";
 
   const handleFinishSetup = async () => {
     setSubmitting(true);
@@ -78,17 +94,19 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         ollama_url: urlInput.trim(),
         selected_model: chosenModel.trim(),
         context_length: ctxInput,
+        language,
       });
       setConfig({
         onboardingCompleted: true,
         ollamaUrl: urlInput.trim(),
         selectedModel: chosenModel.trim(),
         contextLength: ctxInput,
+        language,
       });
-      toast.success("Welcome to the forge! 🔥");
+      toast.success(t("onboarding.saved_toast"));
       onComplete();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save setup");
+      toast.error(err instanceof Error ? err.message : t("errors.save_failed"));
     } finally {
       setSubmitting(false);
     }
@@ -96,8 +114,33 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
 
   return (
     <div className="relative z-10 flex min-h-screen flex-col items-center justify-center px-4 py-10">
-      {/* 3-dot progress bar (Screen 3 Project Open arrives in M2) */}
-      <div className="mb-8 flex items-center gap-3" aria-label="Onboarding progress">
+      {/* Language switcher pill bar */}
+      <div className="mb-5 flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 backdrop-blur-md">
+        <Globe className="h-3.5 w-3.5 text-[#FF9E6E]" />
+        <span className="text-[11.5px] text-[#9CA3AF]">{t("onboarding.language_label")}:</span>
+        <div className="flex items-center gap-1">
+          {LANGUAGES.map((item) => {
+            const active = language === item.code;
+            return (
+              <button
+                key={item.code}
+                type="button"
+                onClick={() => void handleLanguageChange(item.code)}
+                className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition ${
+                  active
+                    ? "bg-[#FF7A45] text-[#08090F]"
+                    : "text-[#D1D5DB] hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                {t(item.labelKey)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 3-dot progress bar */}
+      <div className="mb-6 flex items-center gap-3" aria-label={t("onboarding.progress_aria")}>
         {[1, 2, 3].map((dot) => {
           const active = dot === step;
           const completed = dot < step;
@@ -118,7 +161,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
 
       {/* Inline Forge Mascot */}
       <motion.div layout transition={spring} className="mb-3">
-        <Forge mood={forgeMood} size={148} />
+        <Forge mood={forgeMood} size={136} />
       </motion.div>
 
       <AnimatePresence mode="wait">
@@ -129,13 +172,13 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
             className="w-full max-w-lg text-center"
           >
             <h1 className="text-[32px] font-bold tracking-tight text-white">
-              Welcome to Forgegravity
+              {t("onboarding.welcome_title")}
             </h1>
             <p className="mt-1 text-[15px] text-[#9CA3AF]">
-              Let&apos;s get your forge fired up.
+              {t("onboarding.welcome_subtitle")}
             </p>
 
-            <div className="glass-surface mt-6 p-6 text-left">
+            <div className="glass-surface mt-6 p-6 text-start">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   {checking ? (
@@ -148,12 +191,22 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                   <div>
                     <p className="text-[14px] font-medium text-[#E8EAED]">
                       {checking
-                        ? "Connecting to local Ollama..."
+                        ? t("onboarding.connecting")
                         : status?.connected
-                          ? `Ollama v${status.version} · ${status.models.length} model${status.models.length === 1 ? "" : "s"} ready`
-                          : "Could not connect to Ollama"}
+                          ? t(
+                              status.models.length === 1
+                                ? "onboarding.connected_status_one"
+                                : "onboarding.connected_status",
+                              {
+                                version: status.version ?? "",
+                                count: status.models.length,
+                              }
+                            )
+                          : t("onboarding.connect_failed")}
                     </p>
-                    <p className="font-mono text-[12px] text-[#9CA3AF]">{urlInput}</p>
+                    <p dir="ltr" className="font-mono text-[12px] text-[#9CA3AF]">
+                      {urlInput}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -163,28 +216,37 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                   {...scaleIn}
                   className="mt-5 space-y-3 rounded-xl border border-[#F87171]/25 bg-[#F87171]/5 p-4 text-[13px] text-[#E8EAED]"
                 >
-                  <p className="font-medium text-[#F87171]">Troubleshooting checklist:</p>
-                  <ul className="list-disc space-y-1.5 pl-5 text-[#D1D5DB]">
-                    <li>Ollama not installed? Download it from ollama.com.</li>
+                  <p className="font-medium text-[#F87171]">
+                    {t("onboarding.troubleshooting_title")}
+                  </p>
+                  <ul className="list-disc space-y-1.5 ps-5 text-[#D1D5DB]">
+                    <li>{t("onboarding.tip_install")}</li>
                     <li>
-                      Not running? Start it: open the Ollama app or run{" "}
-                      <code className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[12px]">
+                      {t("onboarding.tip_serve")}{" "}
+                      <code
+                        dir="ltr"
+                        className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[12px]"
+                      >
                         ollama serve
                       </code>
                     </li>
-                    <li>Running on another port? Update the custom URL below.</li>
+                    <li>{t("onboarding.tip_port")}</li>
                   </ul>
                 </motion.div>
               )}
 
               <div className="mt-5">
-                <label htmlFor="ollama-url" className="mb-1.5 block text-[12px] font-medium text-[#9CA3AF]">
-                  Ollama URL
+                <label
+                  htmlFor="ollama-url"
+                  className="mb-1.5 block text-[12px] font-medium text-[#9CA3AF]"
+                >
+                  {t("onboarding.ollama_url")}
                 </label>
                 <div className="flex gap-2">
                   <input
                     id="ollama-url"
                     type="url"
+                    dir="ltr"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
                     className="h-10 flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-3 font-mono text-[13px] text-white outline-none transition focus:border-[#FF7A45]"
@@ -195,7 +257,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                     disabled={checking}
                   >
                     <RefreshCw className={`h-4 w-4 ${checking ? "animate-spin" : ""}`} />
-                    <span>Retry</span>
+                    <span>{t("common.retry")}</span>
                   </GlassButton>
                 </div>
               </div>
@@ -207,8 +269,8 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                   disabled={checking || !status?.connected}
                   onClick={() => setStep(2)}
                 >
-                  <span>Continue</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <span>{t("common.continue")}</span>
+                  <ArrowRight className="h-4 w-4 rtl:rotate-180" />
                 </GlassButton>
               </div>
             </div>
@@ -217,120 +279,31 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
           <motion.section
             key="step-2"
             {...fadeUp}
-            className="w-full max-w-lg text-center"
+            className="w-full max-w-2xl text-center"
           >
             <h1 className="text-[32px] font-bold tracking-tight text-white">
-              Choose your brain
+              {t("onboarding.choose_brain_title")}
             </h1>
             <p className="mt-1 text-[15px] text-[#9CA3AF]">
-              Smaller models are faster but struggle with file edits.
+              {t("onboarding.choose_brain_subtitle")}
             </p>
 
-            <div className="glass-surface mt-6 p-6 text-left">
-              {status && status.models.length > 0 ? (
-                <motion.div variants={stagger} initial="initial" animate="animate" className="space-y-2.5">
-                  {status.models.map((model) => {
-                    const selected = chosenModel === model.name;
-                    const billions = extractModelBillionSize(model.name);
-                    const isSmall = billions !== null && billions < 7;
-
-                    return (
-                      <motion.button
-                        key={model.name}
-                        variants={fadeUp}
-                        whileHover={{ scale: 1.01 }}
-                        whileTap={{ scale: 0.99 }}
-                        type="button"
-                        onClick={() => setChosenModel(model.name)}
-                        className={`flex w-full cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
-                          selected
-                            ? "border-[#FF7A45] bg-[#FF7A45]/10 shadow-[0_0_20px_-6px_rgba(255,122,69,0.5)]"
-                            : "border-white/10 bg-white/[0.03] hover:border-[#FF7A45]/50 hover:bg-white/[0.06]"
-                        }`}
-                      >
-                        <div className="flex items-start gap-3">
-                          <Cpu className={`mt-0.5 h-4 w-4 shrink-0 ${selected ? "text-[#FF7A45]" : "text-[#9CA3AF]"}`} />
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-[13px] font-medium text-white">
-                                {model.name}
-                              </span>
-                              {model.recommended && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-[#FF7A45]/20 px-2 py-0.5 text-[11px] font-medium text-[#FF9E6E]">
-                                  <Flame className="h-3 w-3" />
-                                  Recommended
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-[12px] text-[#9CA3AF]">
-                              {model.size_gb} GB
-                              {model.parameter_size ? ` · ${model.parameter_size}` : ""}
-                            </p>
-                            {isSmall && (
-                              <p className="mt-1 flex items-center gap-1.5 text-[12px] text-[#FBBF24]">
-                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                <span>May struggle with complex edits</span>
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        <span
-                          className={`mt-1 h-4 w-4 shrink-0 rounded-full border-2 transition ${
-                            selected ? "border-[#FF7A45] bg-[#FF7A45]" : "border-white/25"
-                          }`}
-                        />
-                      </motion.button>
-                    );
-                  })}
-                </motion.div>
-              ) : (
-                <div className="rounded-xl border border-[#FBBF24]/30 bg-[#FBBF24]/5 p-4 text-[13px] text-[#E8EAED]">
-                  <p className="flex items-center gap-2 font-medium text-[#FBBF24]">
-                    <Terminal className="h-4 w-4" />
-                    No local Ollama models pulled yet
-                  </p>
-                  <p className="mt-1.5 text-[#D1D5DB]">
-                    Pull a recommended coding model in your terminal, then click Refresh:
-                  </p>
-                  <code className="mt-2 block rounded-lg bg-black/50 px-3 py-2 font-mono text-[12px] text-[#FF9E6E]">
-                    ollama pull qwen2.5-coder:7b
-                  </code>
-                  <div className="mt-3 flex gap-2">
-                    <GlassButton
-                      variant="glass"
-                      size="sm"
-                      onClick={() => void checkConnection(urlInput)}
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      <span>Refresh models</span>
-                    </GlassButton>
-                  </div>
-                </div>
-              )}
-
-              <div className="mt-5">
-                <label htmlFor="context-length" className="mb-1.5 block text-[12px] font-medium text-[#9CA3AF]">
-                  Context length (tokens)
-                </label>
-                <input
-                  id="context-length"
-                  type="number"
-                  min={2048}
-                  max={131072}
-                  step={1024}
-                  value={ctxInput}
-                  onChange={(e) => setCtxInput(Number(e.target.value) || 32768)}
-                  className="h-10 w-full rounded-xl border border-white/10 bg-white/[0.04] px-3 font-mono text-[13px] text-white outline-none transition focus:border-[#FF7A45]"
-                />
-                <p className="mt-1 text-[12px] text-[#6B7280]">
-                  Default 32,768. Higher context uses more VRAM/RAM.
-                </p>
-              </div>
+            <div className="glass-surface mt-6 p-6">
+              <ModelPickerPanel
+                ollamaUrl={urlInput}
+                selectedModel={chosenModel}
+                contextLength={ctxInput}
+                onSelectModel={(modelName, suggestedCtx) => {
+                  setChosenModel(modelName);
+                  setCtxInput(suggestedCtx);
+                }}
+                onContextChange={setCtxInput}
+                onLoadingChange={setDiscoveringModels}
+              />
 
               <div className="mt-6 flex items-center justify-between gap-3">
                 <GlassButton variant="ghost" onClick={() => setStep(1)}>
-                  Back
+                  {t("common.back")}
                 </GlassButton>
                 <GlassButton
                   variant="primary"
@@ -338,7 +311,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                   disabled={!chosenModel || submitting}
                   onClick={() => void handleFinishSetup()}
                 >
-                  <span>{submitting ? "Saving..." : "Finish Setup"}</span>
+                  <span>{submitting ? t("common.saving") : t("onboarding.finish_setup")}</span>
                 </GlassButton>
               </div>
             </div>
