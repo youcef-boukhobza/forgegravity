@@ -1,0 +1,292 @@
+import { create } from "zustand";
+
+export type MascotMood =
+  | "idle"
+  | "wave"
+  | "talking"
+  | "thinking"
+  | "working"
+  | "happy"
+  | "confused"
+  | "laughing"
+  | "peek"
+  | "hidden";
+
+export interface ToolCallEntry {
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+  result: string | null;
+  error: string | null;
+  status: "running" | "success" | "error";
+}
+
+export interface ChatMessageItem {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  toolCalls?: ToolCallEntry[];
+  isStreaming?: boolean;
+}
+
+interface AppStoreState {
+  onboardingCompleted: boolean | null;
+  ollamaUrl: string;
+  selectedModel: string;
+  contextLength: number;
+  activeProject: { id: number; name: string; path: string } | null;
+  activeChatId: number | null;
+  wsConnected: boolean;
+  isStreaming: boolean;
+  messages: ChatMessageItem[];
+
+  // Mascot state
+  mascotMood: MascotMood;
+  mascotEnabled: boolean;
+  mascotFirstVisit: boolean;
+  mascotSessionDismissed: boolean;
+  mascotBubble: string | null;
+  showWelcomeOverlay: boolean;
+  hasSentFirstSessionMessage: boolean;
+
+  setConfig: (patch: {
+    onboardingCompleted?: boolean;
+    ollamaUrl?: string;
+    selectedModel?: string;
+    contextLength?: number;
+  }) => void;
+  setActiveProject: (project: { id: number; name: string; path: string } | null) => void;
+  setActiveChatId: (chatId: number | null) => void;
+  setWsConnected: (connected: boolean) => void;
+  setIsStreaming: (streaming: boolean) => void;
+
+  addUserMessage: (text: string) => void;
+  startAssistantMessage: () => void;
+  appendToken: (delta: string) => void;
+  addToolCall: (call: { callId: string; name: string; args: Record<string, unknown> }) => void;
+  resolveToolCall: (callId: string, result: string | null, error: string | null) => void;
+  finishAssistantMessage: () => void;
+  appendErrorMessage: (message: string) => void;
+  clearMessages: () => void;
+
+  setMascotMood: (mood: MascotMood) => void;
+  setMascotBubble: (text: string | null) => void;
+  setMascotEnabled: (enabled: boolean) => void;
+  completeFirstVisitWelcome: () => void;
+  replayWelcomeTour: () => void;
+  markFirstSessionMessageSent: () => void;
+}
+
+const getInitialBool = (storage: Storage, key: string, fallback: boolean): boolean => {
+  try {
+    const raw = storage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === "true";
+  } catch {
+    return fallback;
+  }
+};
+
+export const useAppStore = create<AppStoreState>((set, get) => {
+  const enabled = getInitialBool(localStorage, "forge.enabled", true);
+  const firstVisitDone = getInitialBool(localStorage, "forge.firstVisit", false);
+  const sessionDismissed = getInitialBool(sessionStorage, "forge.dismissed", false);
+
+  return {
+    onboardingCompleted: null,
+    ollamaUrl: "http://localhost:11434",
+    selectedModel: "",
+    contextLength: 32768,
+    activeProject: null,
+    activeChatId: null,
+    wsConnected: false,
+    isStreaming: false,
+    messages: [],
+
+    mascotMood: !enabled ? "hidden" : !firstVisitDone ? "wave" : "peek",
+    mascotEnabled: enabled,
+    mascotFirstVisit: firstVisitDone,
+    mascotSessionDismissed: sessionDismissed,
+    mascotBubble: null,
+    showWelcomeOverlay: enabled && !firstVisitDone,
+    hasSentFirstSessionMessage: false,
+
+    setConfig: (patch) => set((s) => ({ ...s, ...patch })),
+    setActiveProject: (activeProject) => set({ activeProject }),
+    setActiveChatId: (activeChatId) => set({ activeChatId }),
+    setWsConnected: (wsConnected) => set({ wsConnected }),
+    setIsStreaming: (isStreaming) => set({ isStreaming }),
+
+    addUserMessage: (text) =>
+      set((s) => ({
+        messages: [
+          ...s.messages,
+          { id: `u_${Date.now()}_${Math.random()}`, role: "user", content: text },
+        ],
+      })),
+
+    startAssistantMessage: () =>
+      set((s) => ({
+        isStreaming: true,
+        messages: [
+          ...s.messages,
+          {
+            id: `a_${Date.now()}_${Math.random()}`,
+            role: "assistant",
+            content: "",
+            toolCalls: [],
+            isStreaming: true,
+          },
+        ],
+      })),
+
+    appendToken: (delta) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") {
+          next.push({
+            id: `a_${Date.now()}`,
+            role: "assistant",
+            content: delta,
+            toolCalls: [],
+            isStreaming: true,
+          });
+        } else {
+          next[next.length - 1] = { ...last, content: last.content + delta };
+        }
+        return { messages: next };
+      }),
+
+    addToolCall: ({ callId, name, args }) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") return s;
+        const toolCalls = [
+          ...(last.toolCalls ?? []),
+          { callId, name, args, result: null, error: null, status: "running" as const },
+        ];
+        next[next.length - 1] = { ...last, toolCalls };
+        return { messages: next };
+      }),
+
+    resolveToolCall: (callId, result, error) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant" || !last.toolCalls) return s;
+        const toolCalls = last.toolCalls.map((tc) =>
+          tc.callId === callId
+            ? {
+                ...tc,
+                result,
+                error,
+                status: error ? ("error" as const) : ("success" as const),
+              }
+            : tc
+        );
+        next[next.length - 1] = { ...last, toolCalls };
+        return { messages: next };
+      }),
+
+    finishAssistantMessage: () =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (last && last.role === "assistant") {
+          next[next.length - 1] = { ...last, isStreaming: false };
+        }
+        return { isStreaming: false, messages: next };
+      }),
+
+    appendErrorMessage: (message) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (last && last.role === "assistant" && last.isStreaming) {
+          next[next.length - 1] = {
+            ...last,
+            content: last.content ? `${last.content}\n\n⚠️ ${message}` : `⚠️ ${message}`,
+            isStreaming: false,
+          };
+        } else {
+          next.push({
+            id: `err_${Date.now()}`,
+            role: "assistant",
+            content: `⚠️ ${message}`,
+            isStreaming: false,
+          });
+        }
+        return { isStreaming: false, messages: next };
+      }),
+
+    clearMessages: () => set({ messages: [], isStreaming: false }),
+
+    setMascotMood: (mascotMood) => {
+      if (!get().mascotEnabled && mascotMood !== "hidden") return;
+      set({ mascotMood });
+    },
+    setMascotBubble: (mascotBubble) => set({ mascotBubble }),
+
+    setMascotEnabled: (enabled) => {
+      try {
+        localStorage.setItem("forge.enabled", String(enabled));
+      } catch {
+        // ignore storage failure
+      }
+      set({
+        mascotEnabled: enabled,
+        mascotMood: enabled ? "peek" : "hidden",
+        showWelcomeOverlay: false,
+        mascotBubble: null,
+      });
+    },
+
+    completeFirstVisitWelcome: () => {
+      try {
+        localStorage.setItem("forge.firstVisit", "true");
+        sessionStorage.setItem("forge.dismissed", "true");
+      } catch {
+        // ignore storage failure
+      }
+      set({
+        mascotFirstVisit: true,
+        mascotSessionDismissed: true,
+        showWelcomeOverlay: false,
+        mascotMood: get().mascotEnabled ? "peek" : "hidden",
+        mascotBubble: null,
+      });
+    },
+
+    replayWelcomeTour: () => {
+      try {
+        localStorage.setItem("forge.enabled", "true");
+        localStorage.setItem("forge.firstVisit", "false");
+      } catch {
+        // ignore
+      }
+      set({
+        mascotEnabled: true,
+        mascotFirstVisit: false,
+        showWelcomeOverlay: true,
+        mascotMood: "wave",
+        mascotBubble: null,
+      });
+    },
+
+    markFirstSessionMessageSent: () => {
+      if (get().hasSentFirstSessionMessage) return;
+      try {
+        sessionStorage.setItem("forge.dismissed", "true");
+      } catch {
+        // ignore
+      }
+      set((s) => ({
+        hasSentFirstSessionMessage: true,
+        mascotSessionDismissed: true,
+        mascotMood: s.mascotEnabled ? "peek" : "hidden",
+      }));
+    },
+  };
+});

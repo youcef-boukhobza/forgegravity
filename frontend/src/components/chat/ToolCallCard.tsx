@@ -1,0 +1,76 @@
+import { useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
+import { CheckCircle2, ChevronDown, Loader2, Terminal, XCircle } from "lucide-react";
+import type { ToolCallEntry } from "@/store/appStore";
+
+interface ToolCallCardProps {
+  toolCall: ToolCallEntry;
+}
+
+export function ToolCallCard({ toolCall }: ToolCallCardProps) {
+  const [expanded, setExpanded] = useState(toolCall.status === "error");
+
+  const borderColor =
+    toolCall.status === "error"
+      ? "border-l-[#F87171]"
+      : toolCall.status === "success"
+        ? "border-l-[#FF7A45]"
+        : "border-l-[#60A5FA]";
+
+  const argsPreview = Object.entries(toolCall.args)
+    .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .join(" ");
+
+  return (
+    <div className={`glass-surface overflow-hidden border-l-[3px] ${borderColor} !rounded-xl`}>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-white/[0.04]"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          {toolCall.status === "running" ? (
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#60A5FA]" />
+          ) : toolCall.status === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4ADE80]" />
+          ) : (
+            <XCircle className="h-4 w-4 shrink-0 text-[#F87171]" />
+          )}
+
+          <Terminal className="h-3.5 w-3.5 shrink-0 text-[#9CA3AF]" />
+          <span className="font-mono text-[12.5px] font-semibold text-[#E8EAED]">
+            {toolCall.name}
+          </span>
+          {argsPreview && (
+            <span className="truncate font-mono text-[12px] text-[#9CA3AF]">
+              {argsPreview}
+            </span>
+          )}
+        </div>
+
+        <ChevronDown
+          className={`h-4 w-4 shrink-0 text-[#9CA3AF] transition-transform duration-200 ${
+            expanded ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="border-t border-white/[0.08] bg-[#0B0D14]/80"
+          >
+            <pre className="max-h-72 overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-[#D1D5DB]">
+              {toolCall.error ?? toolCall.result ?? "Running..."}
+            </pre>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

@@ -1,0 +1,21 @@
+@keyframes caret-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.15;
+  }
+}
+
+.streaming-caret {
+  display: inline-block;
+  color: #FF7A45;
+  animation: caret-blink 0.9s steps(2, start) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming-caret {
+    animation: none;
+    opacity: 1;
+  }
+}

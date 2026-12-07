@@ -1,0 +1,86 @@
+"""Database initialization, session helpers, and defaults for SQLite."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from app.config import settings
+from app.models import MascotState, Project, Setting
+
+_engine = None
+
+
+def get_engine(db_url: str | None = None):
+    global _engine
+    if db_url is not None:
+        return create_engine(
+            db_url,
+            echo=False,
+            connect_args={"check_same_thread": False},
+        )
+    if _engine is None:
+        _engine = create_engine(
+            settings.db_url,
+            echo=False,
+            connect_args={"check_same_thread": False},
+        )
+    return _engine
+
+
+def init_db(db_url: str | None = None, default_project_path: Path | None = None) -> None:
+    """Create tables and seed default settings and mascot state."""
+    engine = get_engine(db_url)
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        defaults = {
+            "onboarding_completed": "false",
+            "ollama_url": settings.default_ollama_url,
+            "selected_model": "",
+            "context_length": str(settings.default_context_length),
+            "approval_mode": "ask",
+            "theme": "dark",
+            "font_size": "14",
+        }
+        for key, value in defaults.items():
+            if session.get(Setting, key) is None:
+                session.add(Setting(key=key, value=value))
+
+        if session.get(MascotState, 1) is None:
+            session.add(MascotState(id=1))
+
+        # Ensure at least one workspace project exists for immediate M0 usage
+        existing_project = session.exec(select(Project)).first()
+        if existing_project is None:
+            proj_path = (default_project_path or Path.cwd()).resolve()
+            session.add(
+                Project(
+                    name=proj_path.name or "Workspace",
+                    path=str(proj_path),
+                )
+            )
+
+        session.commit()
+
+
+def get_session() -> Generator[Session, None, None]:
+    engine = get_engine()
+    with Session(engine) as session:
+        yield session
+
+
+def get_setting(session: Session, key: str, default: str = "") -> str:
+    row = session.get(Setting, key)
+    return row.value if row is not None else default
+
+
+def set_setting(session: Session, key: str, value: str) -> None:
+    row = session.get(Setting, key)
+    if row is None:
+        session.add(Setting(key=key, value=value))
+    else:
+        row.value = value
+    session.commit()
