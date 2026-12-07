@@ -38,6 +38,8 @@ export function ProjectSwitcher() {
     setPinnedFiles,
     setIsStreaming,
     clearMessages,
+    clearEditorFiles,
+    clearTerminal,
     setOpenProjectModalOpen,
     setPendingGitInitProject,
     setProjectHasGit,
@@ -88,6 +90,8 @@ export function ProjectSwitcher() {
     setActiveChatModel(null);
     setProjectFiles([]);
     setPinnedFiles([]);
+    clearEditorFiles();
+    clearTerminal();
     clearMessages();
     forgeWs.send({ type: "switch_project", project_id: 0 });
     try {
@@ -110,6 +114,9 @@ export function ProjectSwitcher() {
     setActiveChatId(null);
     setActiveChatModel(null);
     setPinnedFiles([]);
+    setProjectFiles([]);
+    clearEditorFiles();
+    clearTerminal();
     clearMessages();
     forgeWs.send({ type: "switch_project", project_id: id });
 

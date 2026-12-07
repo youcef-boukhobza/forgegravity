@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LayoutGroup, MotionConfig } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -15,6 +15,7 @@ import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
 import { AmbientBackground } from "@/components/ui/AmbientBackground";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { KeyboardShortcutsDialog } from "@/components/ui/KeyboardShortcutsDialog";
+import { AppErrorBoundary } from "@/components/ui/AppErrorBoundary";
 import {
   applyFontSizeToDom,
   applyThemeToDom,
@@ -68,6 +69,8 @@ function ForgeAppShell() {
   const [forceWizard, setForceWizard] = useState(false);
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"models" | "agent" | "appearance">("models");
+  const recoveryTimerRef = useRef<number | null>(null);
+  const interruptedMessageIdRef = useRef<string | null>(null);
 
   const openSettings = (tab: "models" | "agent" | "appearance" = "models") => {
     setSettingsTab(tab);
@@ -283,7 +286,43 @@ function ForgeAppShell() {
     if (!onboardingCompleted || forceWizard) return;
 
     forgeWs.connect();
-    const unsubStatus = forgeWs.onStatus((connected) => setWsConnected(connected));
+    const recoverInterruptedTurn = () => {
+      const interruptedMessageId = interruptedMessageIdRef.current;
+      if (!interruptedMessageId) return;
+      const state = useAppStore.getState();
+      const lastMessage = state.messages[state.messages.length - 1];
+      if (!state.isStreaming || lastMessage?.id !== interruptedMessageId) return;
+      const error = t("errors.ws_interrupted");
+      state.clearPendingApprovals(error);
+      state.setAgentStatus("idle", null);
+      state.appendErrorMessage(error);
+    };
+    const unsubStatus = forgeWs.onStatus((connected) => {
+      setWsConnected(connected);
+      if (!connected) {
+        const state = useAppStore.getState();
+        const lastMessage = state.messages[state.messages.length - 1];
+        if (!state.isStreaming || !lastMessage) return;
+        if (interruptedMessageIdRef.current !== lastMessage.id) {
+          if (recoveryTimerRef.current !== null) {
+            window.clearTimeout(recoveryTimerRef.current);
+          }
+          interruptedMessageIdRef.current = lastMessage.id;
+          recoveryTimerRef.current = window.setTimeout(() => {
+            recoveryTimerRef.current = null;
+            recoverInterruptedTurn();
+            interruptedMessageIdRef.current = null;
+          }, 10000);
+        }
+      } else if (interruptedMessageIdRef.current) {
+        if (recoveryTimerRef.current !== null) {
+          window.clearTimeout(recoveryTimerRef.current);
+          recoveryTimerRef.current = null;
+        }
+        recoverInterruptedTurn();
+        interruptedMessageIdRef.current = null;
+      }
+    });
     const unsubEvents = forgeWs.onEvent((evt) => {
       const currentActiveChatId = useAppStore.getState().activeChatId;
       switch (evt.type) {
@@ -394,6 +433,11 @@ function ForgeAppShell() {
           toast.warning(t("git.not_initialized"));
           break;
         case "error":
+          if (recoveryTimerRef.current !== null) {
+            window.clearTimeout(recoveryTimerRef.current);
+            recoveryTimerRef.current = null;
+          }
+          interruptedMessageIdRef.current = null;
           setAgentStatus("idle", null);
           appendErrorMessage(evt.message);
           break;
@@ -401,6 +445,12 @@ function ForgeAppShell() {
           if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
             break;
           }
+          if (recoveryTimerRef.current !== null) {
+            window.clearTimeout(recoveryTimerRef.current);
+            recoveryTimerRef.current = null;
+          }
+          interruptedMessageIdRef.current = null;
+          useAppStore.getState().clearPendingApprovals(t("errors.approval_closed"));
           setAgentStatus("idle", null);
           setActiveChatId(evt.chat_id);
           finishAssistantMessage(evt.snapshot_sha);
@@ -499,7 +549,9 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <MotionConfig reducedMotion="user">
-        <ForgeAppShell />
+        <AppErrorBoundary>
+          <ForgeAppShell />
+        </AppErrorBoundary>
       </MotionConfig>
     </QueryClientProvider>
   );

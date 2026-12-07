@@ -19,6 +19,7 @@ from app.agent.tools import (
     execute_read_only_tool,
     get_tools_for_model,
     preview_edit_file_details,
+    read_file,
     run_command,
     write_file,
 )
@@ -570,6 +571,76 @@ def is_command_whitelisted(cmd: str, whitelist: set[str] | list[str] | None) -> 
     return False
 
 
+def _estimate_tokens(value: Any) -> int:
+    serialized = json.dumps(value, ensure_ascii=False, default=str)
+    ascii_chars = sum(char.isascii() for char in serialized)
+    non_ascii_chars = len(serialized) - ascii_chars
+    return max(1, (ascii_chars + 2) // 3 + non_ascii_chars)
+
+
+def _trim_context_messages(
+    messages: list[dict[str, Any]],
+    context_length: int,
+    tools: list[dict[str, Any]] | None,
+    current_user_text: str | None = None,
+) -> list[dict[str, Any]]:
+    """Trim old context without splitting tool calls or dropping the current user prompt."""
+    if len(messages) <= 2:
+        return messages
+
+    trimmed = list(messages)
+    costs = [_estimate_tokens(message) for message in trimmed]
+    total_tokens = sum(costs) + (_estimate_tokens(tools) if tools else 0)
+    budget = max(1, int(max(1, context_length) * 0.8))
+
+    groups: list[tuple[int, int]] = []
+    index = 1
+    while index < len(trimmed):
+        end = index + 1
+        message = trimmed[index]
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            while end < len(trimmed) and trimmed[end].get("role") == "tool":
+                end += 1
+        elif message.get("role") == "tool":
+            while end < len(trimmed) and trimmed[end].get("role") == "tool":
+                end += 1
+        groups.append((index, end))
+        index = end
+
+    protected_groups = {len(groups) - 1}
+    if current_user_text is not None:
+        prompt_index = next(
+            (
+                idx
+                for idx in range(len(trimmed) - 1, 0, -1)
+                if trimmed[idx].get("role") == "user"
+                and trimmed[idx].get("content") == current_user_text
+            ),
+            None,
+        )
+        if prompt_index is not None:
+            prompt_group = next(
+                (i for i, (start, end) in enumerate(groups) if start <= prompt_index < end),
+                None,
+            )
+            if prompt_group is not None:
+                protected_groups.add(prompt_group)
+
+    removed_indices: set[int] = set()
+    for group_index, (start, end) in enumerate(groups):
+        if total_tokens <= budget:
+            break
+        if group_index in protected_groups:
+            continue
+        total_tokens -= sum(costs[start:end])
+        removed_indices.update(range(start, end))
+
+    if removed_indices:
+        trimmed = [message for idx, message in enumerate(trimmed) if idx not in removed_indices]
+
+    return trimmed
+
+
 async def run_react_loop(
     *,
     chat_id: int,
@@ -646,6 +717,7 @@ async def run_react_loop(
         *history,
         {"role": "user", "content": user_text},
     ]
+    read_file_cache: dict[Path, str] = {}
     generated_messages: list[dict[str, Any]] = []
     had_tool_success = False
     did_nudge_code = False
@@ -737,6 +809,9 @@ async def run_react_loop(
                 else:
                     await emit({"type": "token", "chat_id": chat_id, "delta": delta})
 
+        messages[:] = _trim_context_messages(
+            messages, context_length, ollama_tools, current_user_text=user_text
+        )
         async for chunk in ollama_client.chat_stream(
             model=model,
             messages=messages,
@@ -940,6 +1015,7 @@ async def run_react_loop(
                     edit_result = await asyncio.to_thread(
                         edit_file, project_root, path, old_text, new_text, edited_content
                     )
+                    read_file_cache.pop(resolve_project_path(project_root, path), None)
                     if snap_sha:
                         edit_result["snapshot_sha"] = snap_sha
                     result_str = json.dumps(edit_result, indent=2, ensure_ascii=False)
@@ -955,7 +1031,11 @@ async def run_react_loop(
 
                     old_content = ""
                     if tool_name == "write_file" and target_path.exists() and target_path.is_file():
-                        old_content = target_path.read_bytes().decode("utf-8", errors="replace")
+                        if target_path in read_file_cache:
+                            old_content = read_file_cache[target_path]
+                        else:
+                            old_content = await asyncio.to_thread(read_file, project_root, path)
+                            read_file_cache[target_path] = old_content
 
                     import difflib
 
@@ -1019,8 +1099,15 @@ async def run_react_loop(
                             final_content = raw_edited
 
                     snap_sha = await _ensure_turn_snapshot()
-                    fn = create_file if tool_name == "create_file" else write_file
-                    write_res = await asyncio.to_thread(fn, project_root, path, final_content)
+                    if tool_name == "create_file":
+                        write_res = await asyncio.to_thread(
+                            create_file, project_root, path, final_content
+                        )
+                    else:
+                        write_res = await asyncio.to_thread(
+                            write_file, project_root, path, final_content
+                        )
+                    read_file_cache.pop(target_path, None)
                     if snap_sha:
                         write_res["snapshot_sha"] = snap_sha
                     result_str = json.dumps(write_res, indent=2, ensure_ascii=False)
@@ -1118,9 +1205,24 @@ async def run_react_loop(
                     )
                     result_str = json.dumps(cmd_result, indent=2, ensure_ascii=False)
                 else:
-                    result = await asyncio.to_thread(
-                        execute_read_only_tool, project_root, tool_name, tool_args
-                    )
+                    if tool_name == "read_file":
+                        try:
+                            cache_path = resolve_project_path(
+                                project_root, str(tool_args["path"])
+                            )
+                        except SecurityError as sec_exc:
+                            raise ToolExecutionError(str(sec_exc)) from sec_exc
+                        result = read_file_cache.get(cache_path)
+                        if result is None:
+                            result = await asyncio.to_thread(
+                                execute_read_only_tool, project_root, tool_name, tool_args
+                            )
+                            if isinstance(result, str):
+                                read_file_cache[cache_path] = result
+                    else:
+                        result = await asyncio.to_thread(
+                            execute_read_only_tool, project_root, tool_name, tool_args
+                        )
                     result_str = (
                         result
                         if isinstance(result, str)

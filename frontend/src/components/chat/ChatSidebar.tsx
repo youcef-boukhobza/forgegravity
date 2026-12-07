@@ -14,6 +14,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, type BackendMessage, type ChatSummary } from "@/api/client";
+import { forgeWs } from "@/api/ws";
 import { FileExplorer } from "@/components/ide/FileExplorer";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
@@ -197,6 +198,10 @@ export function ChatSidebar() {
   }, [filteredChats]);
 
   const handleNewChat = async () => {
+    const state = useAppStore.getState();
+    if (state.isStreaming) {
+      forgeWs.send({ type: "cancel", chat_id: state.activeChatId ?? 0 });
+    }
     try {
       const created = await api.createChat(
         activeProject?.id ?? null,
@@ -214,6 +219,10 @@ export function ChatSidebar() {
   };
 
   const handleSelectChat = async (chat: ChatSummary) => {
+    const state = useAppStore.getState();
+    if (state.isStreaming) {
+      forgeWs.send({ type: "cancel", chat_id: state.activeChatId ?? 0 });
+    }
     try {
       const [rows, files] = await Promise.all([
         api.getChatMessages(chat.id),

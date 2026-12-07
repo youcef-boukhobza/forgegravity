@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { Check, CheckCircle2, Columns2, FileCode2, Pencil, Rows2, X, XCircle } from "lucide-react";
 import ReactDiffViewer from "react-diff-viewer-continued";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { forgeWs } from "@/api/ws";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
@@ -85,13 +86,17 @@ export function DiffViewer({ entry }: DiffViewerProps) {
   const handleDecision = (decision: "apply" | "reject") => {
     if (!entry.requestId) return;
     const override = decision === "apply" && manualEditing ? editedText : undefined;
-    resolveDiffApproval(entry.requestId, decision === "apply" ? "applied" : "rejected", override);
-    forgeWs.send({
+    const sent = forgeWs.send({
       type: "approve",
       request_id: entry.requestId,
       decision,
       ...(override !== undefined ? { edited_content: override } : {}),
     });
+    if (!sent) {
+      toast.error(t("errors.approval_send_failed"));
+      return;
+    }
+    resolveDiffApproval(entry.requestId, decision === "apply" ? "applied" : "rejected", override);
     setManualEditing(false);
   };
 

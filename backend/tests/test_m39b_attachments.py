@@ -103,6 +103,46 @@ def test_ws_send_message_forwards_attachments(tmp_path: Path, monkeypatch: Any) 
     assert "snippet.py" in captured["user_text"]
 
 
+def test_ws_cancel_before_chat_meta_uses_current_connection_chat(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    db_file = tmp_path / "ws_cancel.db"
+    init_db(db_url=f"sqlite:///{db_file}", default_project_path=tmp_path)
+
+    async def _supports_tools(self: Any, model: str) -> bool:
+        return True
+
+    async def _wait_until_cancelled(**kwargs: Any) -> list[dict[str, Any]]:
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr("app.main.OllamaClient.check_model_supports_tools", _supports_tools)
+    monkeypatch.setattr("app.main.run_react_loop", _wait_until_cancelled)
+
+    test_client = TestClient(app)
+    test_client.post("/api/settings", json={"selected_model": "qwen2.5-coder:7b"})
+
+    with test_client.websocket_connect("/ws") as ws:
+        ws.send_json(
+            {
+                "type": "send_message",
+                "chat_id": 0,
+                "general_chat": True,
+                "model": "qwen2.5-coder:7b",
+                "text": "wait until cancelled",
+            }
+        )
+        while ws.receive_json().get("type") != "chat_meta":
+            pass
+
+        ws.send_json({"type": "cancel", "chat_id": 0})
+        frames = []
+        while not any(frame.get("type") == "done" for frame in frames):
+            frames.append(ws.receive_json())
+
+    assert any(frame.get("type") == "done" for frame in frames)
+
+
 def test_ws_retry_reuses_failed_user_message_and_forwards_attachments(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Check, CornerDownLeft, ShieldAlert, SkipForward, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { forgeWs } from "@/api/ws";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
@@ -84,13 +85,17 @@ export function ApprovalModal() {
       reason?: string;
     }) => {
       if (!activeCommandApproval) return;
-      forgeWs.send({
+      const sent = forgeWs.send({
         type: "approve",
         request_id: activeCommandApproval.requestId,
         decision: payload.decision,
         scope: payload.scope ?? "once",
         reason: payload.reason ?? "",
       });
+      if (!sent) {
+        toast.error(t("errors.approval_send_failed"));
+        return;
+      }
       setActiveCommandApproval(null);
       if (payload.decision === "apply") {
         setAgentStatus("running_command", activeCommandApproval.cmd);
@@ -98,7 +103,7 @@ export function ApprovalModal() {
         setAgentStatus("thinking", null);
       }
     },
-    [activeCommandApproval, setActiveCommandApproval, setAgentStatus]
+    [activeCommandApproval, setActiveCommandApproval, setAgentStatus, t]
   );
 
   const submitChoice = useCallback(

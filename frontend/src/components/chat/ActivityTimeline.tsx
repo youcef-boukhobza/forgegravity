@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -59,6 +59,15 @@ export function ActivityTimeline({ toolCalls }: ActivityTimelineProps) {
   const openEditorFile = useAppStore((state) => state.openEditorFile);
   const [expanded, setExpanded] = useState(false);
   const fileCalls = toolCalls.filter(isFileTool);
+  const hasPendingApproval = fileCalls.some(
+    (toolCall) => toolCall.diffApproval?.status === "pending"
+  );
+  const isExpanded = expanded || hasPendingApproval;
+
+  useEffect(() => {
+    if (hasPendingApproval) setExpanded(true);
+  }, [hasPendingApproval]);
+
   if (fileCalls.length === 0) return null;
 
   const handleOpenFile = async (filePath: string) => {
@@ -79,8 +88,11 @@ export function ActivityTimeline({ toolCalls }: ActivityTimelineProps) {
       />
       <button
         type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={isExpanded}
+        aria-disabled={hasPendingApproval}
+        onClick={() => {
+          if (!hasPendingApproval) setExpanded((value) => !value);
+        }}
         className="relative flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2 py-2 text-start text-[12.5px] text-[#D1D5DB] transition hover:bg-white/[0.04]"
       >
         <span className="z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#FF7A45]/25 bg-[#141926] text-[#FF9E6E]">
@@ -91,13 +103,13 @@ export function ActivityTimeline({ toolCalls }: ActivityTimelineProps) {
         </span>
         <ChevronDown
           className={`h-4 w-4 shrink-0 text-[#9CA3AF] transition-transform duration-200 ${
-            expanded ? "rotate-180" : ""
+            isExpanded ? "rotate-180" : ""
           }`}
         />
       </button>
 
       <AnimatePresence initial={false}>
-        {expanded && (
+        {isExpanded && (
           <motion.div
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}

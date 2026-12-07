@@ -76,6 +76,22 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
   const [initializingGit, setInitializingGit] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const interceptedMsgIdsRef = useRef<Set<string>>(new Set());
+  const cancelTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isStreaming || cancelTimeoutRef.current === null) return;
+    window.clearTimeout(cancelTimeoutRef.current);
+    cancelTimeoutRef.current = null;
+  }, [isStreaming]);
+
+  useEffect(
+    () => () => {
+      if (cancelTimeoutRef.current !== null) {
+        window.clearTimeout(cancelTimeoutRef.current);
+      }
+    },
+    []
+  );
 
   const isGeneralChat = activeProject === null;
 
@@ -260,10 +276,26 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
   };
 
   const handleCancel = () => {
-    forgeWs.send({
+    const currentMessages = useAppStore.getState().messages;
+    const activeMessageId = currentMessages[currentMessages.length - 1]?.id;
+    const sent = forgeWs.send({
       type: "cancel",
       chat_id: activeChatId ?? 0,
     });
+    if (!sent) toast.error(t("errors.ws_disconnected"));
+    if (cancelTimeoutRef.current !== null) {
+      window.clearTimeout(cancelTimeoutRef.current);
+    }
+    cancelTimeoutRef.current = window.setTimeout(() => {
+      cancelTimeoutRef.current = null;
+      const state = useAppStore.getState();
+      const lastMessage = state.messages[state.messages.length - 1];
+      if (!state.isStreaming || lastMessage?.id !== activeMessageId) return;
+      const error = t("errors.cancel_timeout");
+      state.clearPendingApprovals(error);
+      state.setAgentStatus("idle", null);
+      state.appendErrorMessage(error);
+    }, 10000);
   };
 
   const lastAssistantMessageId = [...messages]

@@ -59,10 +59,13 @@ export type WsIncomingEvent =
 export class ForgeWebSocket {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private shouldReconnect = true;
   private listeners = new Set<(event: WsIncomingEvent) => void>();
   private statusListeners = new Set<(connected: boolean) => void>();
 
   connect(): void {
+    this.shouldReconnect = true;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -73,10 +76,13 @@ export class ForgeWebSocket {
     this.ws = socket;
 
     socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.reconnectAttempt = 0;
       this.statusListeners.forEach((fn) => fn(true));
     };
 
     socket.onmessage = (evt) => {
+      if (this.ws !== socket) return;
       try {
         const parsed = JSON.parse(evt.data) as WsIncomingEvent;
         this.listeners.forEach((fn) => fn(parsed));
@@ -86,12 +92,17 @@ export class ForgeWebSocket {
     };
 
     socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
       this.statusListeners.forEach((fn) => fn(false));
-      if (this.reconnectTimer === null) {
+      if (this.shouldReconnect && this.reconnectTimer === null) {
+        const delay = Math.min(1000 * 2 ** this.reconnectAttempt, 15000) +
+          Math.floor(Math.random() * 250);
+        this.reconnectAttempt += 1;
         this.reconnectTimer = window.setTimeout(() => {
           this.reconnectTimer = null;
           this.connect();
-        }, 1800);
+        }, delay);
       }
     };
 
@@ -101,12 +112,18 @@ export class ForgeWebSocket {
   }
 
   disconnect(): void {
+    this.shouldReconnect = false;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.ws?.close();
+    const socket = this.ws;
     this.ws = null;
+    if (socket) {
+      socket.onclose = null;
+      socket.close();
+    }
+    this.statusListeners.forEach((fn) => fn(false));
   }
 
   send(payload: Record<string, unknown>): boolean {

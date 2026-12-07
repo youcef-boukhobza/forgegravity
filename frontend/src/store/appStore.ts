@@ -202,6 +202,7 @@ interface AppStoreState {
   setActiveCommandApproval: (entry: CommandApprovalEntry | null) => void;
   setSidebarOpen: (open: boolean) => void;
   setMessages: (messages: ChatMessageItem[]) => void;
+  clearPendingApprovals: (message: string) => void;
   setWsConnected: (connected: boolean) => void;
   setIsStreaming: (streaming: boolean) => void;
   setAgentStatus: (status: AgentLiveStatus, detail?: string | null) => void;
@@ -209,6 +210,7 @@ interface AppStoreState {
   openEditorFile: (tab: EditorFileTab) => void;
   closeEditorTab: (path: string) => void;
   setActiveEditorPath: (path: string | null) => void;
+  clearEditorFiles: () => void;
   setTerminalOpen: (open: boolean) => void;
   addTerminalEntry: (entry: Omit<TerminalEntry, "id" | "timestamp">) => void;
   clearTerminal: () => void;
@@ -378,7 +380,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setSmartApproval: (smartApproval) => set({ smartApproval }),
     setActiveCommandApproval: (activeCommandApproval) => set({ activeCommandApproval }),
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-    setMessages: (messages) => set({ messages, isStreaming: false }),
+    setMessages: (messages) =>
+      set({
+        messages,
+        isStreaming: false,
+        activeCommandApproval: null,
+        agentStatus: "idle",
+        agentStatusDetail: null,
+      }),
     setWsConnected: (wsConnected) => set({ wsConnected }),
     setIsStreaming: (isStreaming) => set({ isStreaming }),
     setAgentStatus: (agentStatus, detail = null) => set({ agentStatus, agentStatusDetail: detail }),
@@ -411,6 +420,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         };
       }),
     setActiveEditorPath: (activeEditorPath) => set({ activeEditorPath }),
+    clearEditorFiles: () => set({ openEditorFiles: [], activeEditorPath: null }),
     setTerminalOpen: (terminalOpen) => set({ terminalOpen }),
     addTerminalEntry: (entry) =>
       set((s) => ({
@@ -607,7 +617,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             ...(snapshotSha ? { snapshotSha: last.snapshotSha ?? snapshotSha } : {}),
           };
         }
-        return { isStreaming: false, messages: next };
+        return {
+          isStreaming: false,
+          messages: next,
+          activeCommandApproval: null,
+        };
       }),
 
     appendErrorMessage: (message) =>
@@ -633,7 +647,41 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         return { isStreaming: false, messages: next };
       }),
 
-    clearMessages: () => set({ messages: [], isStreaming: false }),
+    clearPendingApprovals: (message) =>
+      set((s) => {
+        const commandCallId = s.activeCommandApproval?.callId;
+        const messages = s.messages.map((msg) => {
+          if (msg.role !== "assistant" || !msg.toolCalls) return msg;
+          let changed = false;
+          const toolCalls = msg.toolCalls.map((toolCall) => {
+            if (
+              toolCall.diffApproval?.status !== "pending" &&
+              toolCall.callId !== commandCallId &&
+              toolCall.status !== "running"
+            ) {
+              return toolCall;
+            }
+            changed = true;
+            return {
+              ...toolCall,
+              status: "error" as const,
+              error: message,
+              diffApproval: undefined,
+            };
+          });
+          return changed ? { ...msg, toolCalls } : msg;
+        });
+        return { messages, activeCommandApproval: null };
+      }),
+
+    clearMessages: () =>
+      set({
+        messages: [],
+        isStreaming: false,
+        activeCommandApproval: null,
+        agentStatus: "idle",
+        agentStatusDetail: null,
+      }),
 
     setMascotMood: (mascotMood) => {
       if (!get().mascotEnabled && mascotMood !== "hidden") return;

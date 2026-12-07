@@ -13,8 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.agent.git_snapshots import create_git_snapshot, init_git_repo
-from app.agent.loop import run_react_loop
-from app.agent.tools import ToolExecutionError, edit_file, run_command
+from app.agent.loop import _estimate_tokens, _trim_context_messages, run_react_loop
+from app.agent.tools import ToolExecutionError, edit_file, read_file, run_command
 from app.db import init_db
 from app.main import app
 
@@ -104,6 +104,183 @@ class _SingleEditOllamaClient:
             }
         else:
             yield {"message": {"content": "Applied requested update."}}
+
+
+class _SequenceToolOllamaClient:
+    def __init__(self, tool_calls: list[tuple[str, dict[str, Any]]]) -> None:
+        self.tool_calls = tool_calls
+        self.turn = 0
+
+    async def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        context_length: int = 32768,
+    ) -> AsyncIterator[dict[str, Any]]:
+        if self.turn < len(self.tool_calls):
+            name, arguments = self.tool_calls[self.turn]
+            self.turn += 1
+            yield {
+                "message": {
+                    "content": "",
+                    "tool_calls": [
+                        {"function": {"name": name, "arguments": arguments}}
+                    ],
+                }
+            }
+        else:
+            yield {"message": {"content": "Reads complete."}}
+
+
+def test_context_trimming_keeps_system_current_prompt_and_complete_tool_group() -> None:
+    messages = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "old context " * 1200},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "a.py"}}}],
+        },
+        {"role": "tool", "content": "read result"},
+        {"role": "user", "content": "current prompt"},
+    ]
+
+    trimmed = _trim_context_messages(
+        messages, 4096, None, current_user_text="current prompt"
+    )
+
+    assert trimmed[0] == messages[0]
+    assert trimmed[-1] == messages[-1]
+    assert trimmed[1:3] == messages[2:4]
+    estimated_tokens = sum(_estimate_tokens(message) for message in trimmed)
+    assert estimated_tokens <= int(4096 * 0.8)
+
+
+def test_context_trimming_drops_tool_call_and_results_as_a_group() -> None:
+    messages = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "older"},
+        {
+            "role": "assistant",
+            "content": "tool call " * 1500,
+            "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "a.py"}}}],
+        },
+        {"role": "tool", "content": "tool result " * 1500},
+        {"role": "user", "content": "current prompt"},
+    ]
+
+    trimmed = _trim_context_messages(messages, 4096, None)
+
+    assert trimmed == [messages[0], messages[-1]]
+
+
+def test_context_trimming_keeps_current_prompt_with_latest_tool_group() -> None:
+    messages = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "current prompt"},
+        {
+            "role": "assistant",
+            "content": "tool call " * 1500,
+            "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "a.py"}}}],
+        },
+        {"role": "tool", "content": "tool result " * 1500},
+    ]
+
+    trimmed = _trim_context_messages(
+        messages, 4096, None, current_user_text="current prompt"
+    )
+
+    assert trimmed == [messages[0], messages[1], messages[2], messages[3]]
+
+
+@pytest.mark.asyncio
+async def test_read_file_is_cached_for_one_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text("value = 1\n", encoding="utf-8")
+    read_calls: list[str] = []
+    original_read_file = read_file
+
+    def counted_read_file(project_root: Path, path: str) -> str:
+        read_calls.append(path)
+        return original_read_file(project_root, path)
+
+    monkeypatch.setattr("app.agent.tools.read_file", counted_read_file)
+    events: list[dict[str, Any]] = []
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    await run_react_loop(
+        chat_id=12,
+        user_text="read the same file twice",
+        project_root=tmp_path,
+        model="qwen2.5-coder:7b",
+        context_length=32768,
+        ollama_client=_SequenceToolOllamaClient(
+            [
+                ("read_file", {"path": "sample.py"}),
+                ("list_dir", {"path": "."}),
+                ("read_file", {"path": "sample.py"}),
+            ]
+        ),  # type: ignore[arg-type]
+        history=[],
+        emit=emit,
+        approval_mode="auto",
+    )
+
+    assert read_calls == ["sample.py"]
+    assert sum(event.get("tool_name") == "read_file" for event in events) == 2
+
+
+@pytest.mark.asyncio
+async def test_read_file_cache_is_invalidated_after_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text("value = 1\n", encoding="utf-8")
+    read_results: list[str] = []
+    original_read_file = read_file
+
+    def counted_read_file(project_root: Path, path: str) -> str:
+        result = original_read_file(project_root, path)
+        read_results.append(result)
+        return result
+
+    monkeypatch.setattr("app.agent.tools.read_file", counted_read_file)
+
+    async def emit(event: dict[str, Any]) -> None:
+        pass
+
+    await run_react_loop(
+        chat_id=13,
+        user_text="read, edit, and read the file",
+        project_root=tmp_path,
+        model="qwen2.5-coder:7b",
+        context_length=32768,
+        ollama_client=_SequenceToolOllamaClient(
+            [
+                ("read_file", {"path": "sample.py"}),
+                (
+                    "write_file",
+                    {"path": "sample.py", "content": "value = 2\n"},
+                ),
+                ("read_file", {"path": "sample.py"}),
+            ]
+        ),  # type: ignore[arg-type]
+        history=[],
+        emit=emit,
+        approval_mode="auto",
+        request_approval=lambda request: asyncio.sleep(0, result={"decision": "apply"}),
+    )
+
+    assert [content.replace("\r\n", "\n") for content in read_results] == [
+        "value = 1\n",
+        "value = 1\n",
+        "value = 2\n",
+    ]
 
 
 @pytest.mark.asyncio

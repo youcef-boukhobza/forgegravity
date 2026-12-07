@@ -55,12 +55,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     active_tasks: dict[int, tuple[asyncio.Task[Any], asyncio.Event]] = {}
     pending_approvals: dict[str, tuple[int, asyncio.Future[dict[str, Any]]]] = {}
     send_lock = asyncio.Lock()
+    connection_chat_id: int | None = None
 
     async def emit(payload: dict[str, Any]) -> None:
         async with send_lock:
             await websocket.send_json(payload)
 
     async def handle_send_message(data: dict[str, Any]) -> None:
+        nonlocal connection_chat_id
+        connection_chat_id = None
         chat_id = int(data.get("chat_id") or 0)
         text = str(data.get("text") or "").strip()
         requested_model = str(data.get("model") or "").strip()
@@ -386,6 +389,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
         task = asyncio.create_task(_run())
         active_tasks[chat_id] = (task, cancel_event)
+        connection_chat_id = chat_id
 
     try:
         while True:
@@ -414,6 +418,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         )
             elif msg_type == "cancel":
                 cid = int(raw.get("chat_id") or 0)
+                if cid == 0 and connection_chat_id is not None:
+                    cid = connection_chat_id
                 for req_id, (req_cid, fut) in list(pending_approvals.items()):
                     if req_cid == cid and not fut.done():
                         fut.cancel()
