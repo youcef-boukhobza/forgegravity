@@ -57,12 +57,25 @@ def test_run_command_denylist(tmp_path: Path) -> None:
 
 
 def test_run_command_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(*args: Any, **kwargs: Any) -> Any:
-        assert kwargs.get("timeout") == 60.0
-        raise subprocess.TimeoutExpired(cmd="sleep 120", timeout=60.0)
+    class FakeProcess:
+        pid = 1234
+        returncode = None
+        def communicate(self, timeout: float = 60.0) -> tuple[str, str]:
+            assert timeout == 60.0
+            raise subprocess.TimeoutExpired(cmd="sleep 120", timeout=timeout)
+        def wait(self, timeout: float = 5.0) -> int:
+            return 0
 
-    monkeypatch.setattr("app.agent.tools.subprocess.run", fake_run)
+    def fake_popen(*args: Any, **kwargs: Any) -> FakeProcess:
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["env"]
+        return FakeProcess()
 
+    monkeypatch.setattr("app.agent.tools.subprocess.Popen", fake_popen)
+    monkeypatch.setattr(
+        "app.agent.tools.subprocess.run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, "", ""),
+    )
     with pytest.raises(ToolExecutionError, match="timed out after 60s"):
         run_command(tmp_path, "sleep 120")
 

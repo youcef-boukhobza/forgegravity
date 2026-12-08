@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -58,8 +60,49 @@ def list_dir(project_root: Path, path: str = ".") -> list[dict[str, Any]]:
     return entries
 
 
-def read_file(project_root: Path, path: str) -> str:
-    """Read a UTF-8 text file inside the project sandbox (max 100KB)."""
+def _decode_text_file(raw: bytes, path: str) -> tuple[str, str, str]:
+    """Decode supported text encodings and report BOM/newline style."""
+    bom = ""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        bom = "utf-8-sig"
+        try:
+            return raw.decode("utf-8-sig"), bom, "\r\n" if b"\r\n" in raw else "\n"
+        except UnicodeDecodeError as exc:
+            raise ToolExecutionError(f"File is not valid UTF-8 text: {path!r}") from exc
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        bom = "utf-16"
+        try:
+            text = raw.decode("utf-16")
+            return text, bom, "\r\n" if "\r\n" in text else "\n"
+        except UnicodeDecodeError as exc:
+            raise ToolExecutionError(f"File is not valid UTF-16 text: {path!r}") from exc
+    odd_bytes = raw[1::2]
+    even_bytes = raw[0::2]
+    odd_zero_ratio = sum(byte == 0 for byte in odd_bytes) / len(odd_bytes) if odd_bytes else 0
+    even_zero_ratio = sum(byte == 0 for byte in even_bytes) / len(even_bytes) if even_bytes else 1
+    if len(odd_bytes) > 0 and odd_zero_ratio >= 0.5 and even_zero_ratio <= 0.3:
+        bom = "utf-16-le"
+        try:
+            padded = raw if len(raw) % 2 == 0 else raw + b"\x00"
+            text = padded.decode("utf-16-le")
+            return text, bom, "\r\n" if "\r\n" in text else "\n"
+        except UnicodeDecodeError as exc:
+            raise ToolExecutionError(f"File is not valid UTF-16 text: {path!r}") from exc
+    if b"\x00" in raw[:4096]:
+        raise ToolExecutionError(f"Binary files are not supported: {path!r}")
+    try:
+        text = raw.decode("utf-8")
+        return text, bom, "\r\n" if b"\r\n" in raw else "\n"
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("cp1252")
+            return text, bom, "\r\n" if b"\r\n" in raw else "\n"
+        except UnicodeDecodeError as exc:
+            raise ToolExecutionError(f"File encoding is not supported: {path!r}") from exc
+
+
+def read_file(project_root: Path, path: str, start_line: int | None = None, end_line: int | None = None) -> str:
+    """Read text inside the sandbox, optionally limited to a 1-based line range."""
     target = resolve_project_path(project_root, path)
     if not target.exists():
         raise ToolExecutionError(f"File does not exist: {path!r}")
@@ -67,19 +110,19 @@ def read_file(project_root: Path, path: str) -> str:
         raise ToolExecutionError(f"Path is not a file: {path!r}")
 
     size = target.stat().st_size
-    if size > settings.max_file_bytes:
+    if size > settings.max_read_bytes:
         raise ToolExecutionError(
-            f"File exceeds maximum size of {settings.max_file_bytes} bytes ({size} bytes): {path!r}"
+            f"File exceeds maximum read size of {settings.max_read_bytes} bytes ({size} bytes): {path!r}"
         )
 
     raw = target.read_bytes()
-    if is_binary_bytes(raw[:8192]):
-        raise ToolExecutionError(f"Binary files are not supported: {path!r}")
-
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ToolExecutionError(f"File is not valid UTF-8 text: {path!r}") from exc
+    text, _bom, _newline = _decode_text_file(raw, path)
+    if start_line is None and end_line is None:
+        return text
+    start = max(1, int(start_line or 1))
+    end = max(start, int(end_line or len(text.splitlines())))
+    lines = text.splitlines()
+    return "\n".join(lines[start - 1:end])
 
 
 def search_files(
@@ -155,7 +198,10 @@ def preview_edit_file_details(project_root: Path, path: str, old_text: str, new_
     if not old_text:
         raise ToolExecutionError("old_text must be non-empty.")
 
-    occurrences = content.count(old_text)
+    normalized_content = content.replace("\r\n", "\n").replace("\r", "\n")
+    normalized_old = old_text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized_new = new_text.replace("\r\n", "\n").replace("\r", "\n")
+    occurrences = normalized_content.count(normalized_old)
     if occurrences == 0:
         raise ToolExecutionError(f"old_text was not found in {path!r}.")
     if occurrences > 1:
@@ -163,7 +209,9 @@ def preview_edit_file_details(project_root: Path, path: str, old_text: str, new_
             f"Ambiguous edit: old_text appears {occurrences} times in {path!r}; provide more context."
         )
 
-    updated = content.replace(old_text, new_text, 1)
+    updated_normalized = normalized_content.replace(normalized_old, normalized_new, 1)
+    newline = "\r\n" if "\r\n" in content else "\n"
+    updated = updated_normalized.replace("\n", newline)
     diff_lines = difflib.unified_diff(
         content.splitlines(keepends=True),
         updated.splitlines(keepends=True),
@@ -195,8 +243,9 @@ def edit_file(
 ) -> dict[str, Any]:
     """Apply a surgical replacement (or user-edited content override) to a sandboxed file."""
     target = resolve_project_path(project_root, path)
+    raw_original = target.read_bytes()
+    old_content, bom, newline = _decode_text_file(raw_original, path)
     if edited_content is not None:
-        old_content = read_file(project_root, path)
         if len(edited_content.encode("utf-8")) > settings.max_file_bytes:
             raise ToolExecutionError(
                 f"Edited file exceeds maximum size of {settings.max_file_bytes} bytes: {path!r}"
@@ -211,11 +260,21 @@ def edit_file(
         diff_str = "".join(diff_lines)
     else:
         details = preview_edit_file_details(project_root, path, old_text, new_text)
-        old_content = details["old_content"]
         updated = details["new_content"]
         diff_str = details["diff"]
 
-    target.write_bytes(updated.encode("utf-8"))
+    if bom == "utf-16":
+        encoded = updated.encode("utf-16")
+    elif bom == "utf-16-le":
+        encoded = updated.encode("utf-16-le")
+    elif bom == "utf-8-sig":
+        encoded = b"\xef\xbb\xbf" + updated.encode("utf-8")
+    else:
+        try:
+            encoded = updated.encode("utf-8")
+        except UnicodeEncodeError:
+            encoded = updated.encode("cp1252")
+    target.write_bytes(encoded)
     return {
         "path": path,
         "old_content": old_content,
@@ -296,6 +355,82 @@ def write_file(
     }
 
 
+def delete_file(project_root: Path, path: str) -> dict[str, Any]:
+    """Delete one contained file after approval is handled by the caller."""
+    target = resolve_project_path(project_root, path)
+    if not target.exists():
+        raise ToolExecutionError(f"File does not exist: {path!r}")
+    if not target.is_file():
+        raise ToolExecutionError(f"Path is not a file: {path!r}")
+    target.unlink()
+    return {"path": path, "deleted": True}
+
+
+def move_file(project_root: Path, source: str, destination: str) -> dict[str, Any]:
+    """Move or rename a contained file."""
+    source_target = resolve_project_path(project_root, source)
+    dest_target = resolve_project_path(project_root, destination)
+    if not source_target.exists() or not source_target.is_file():
+        raise ToolExecutionError(f"Source file does not exist: {source!r}")
+    if dest_target.exists():
+        raise ToolExecutionError(f"Destination already exists: {destination!r}")
+    dest_target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source_target), str(dest_target))
+    return {"source": source, "destination": destination, "moved": True}
+
+
+def grep(
+    project_root: Path,
+    pattern: str,
+    glob: str = "**/*",
+    context_lines: int = 0,
+) -> list[dict[str, Any]]:
+    """Search text files and include bounded surrounding lines."""
+    if not pattern:
+        raise ToolExecutionError("Search pattern cannot be empty.")
+    regex = re.compile(pattern)
+    context = max(0, min(int(context_lines), 20))
+    root = Path(project_root).resolve()
+    matches: list[dict[str, Any]] = []
+
+    try:
+        candidates = sorted(root.glob(glob or "**/*"))
+    except (NotImplementedError, RuntimeError, ValueError) as exc:
+        raise ToolExecutionError(f"Invalid search glob: {glob!r}") from exc
+
+    for file_path in candidates:
+        try:
+            resolved = file_path.resolve()
+            resolved.relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not resolved.is_file():
+            continue
+        if resolved.stat().st_size > settings.max_read_bytes:
+            continue
+        try:
+            text, _bom, _newline = _decode_text_file(resolved.read_bytes(), resolved.as_posix())
+        except ToolExecutionError:
+            continue
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if not regex.search(line):
+                continue
+            start = max(0, index - context)
+            end = min(len(lines), index + context + 1)
+            matches.append(
+                {
+                    "path": resolved.relative_to(root).as_posix(),
+                    "line": index + 1,
+                    "text": line,
+                    "context": "\n".join(lines[start:end]),
+                }
+            )
+            if len(matches) >= settings.max_search_results:
+                return matches
+    return matches
+
+
 def run_command(
     project_root: Path,
     cmd: str,
@@ -312,26 +447,48 @@ def run_command(
     if not work_dir.exists() or not work_dir.is_dir():
         raise ToolExecutionError(f"Working directory does not exist or is not a directory: {cwd!r}")
 
+    scrubbed_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not re.search(r"(key|token|secret|password|credential|aws_|azure_|gcloud)", key, re.I)
+    }
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(work_dir),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": scrubbed_env,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
     try:
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(work_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
+        proc = subprocess.Popen(cmd, shell=True, **popen_kwargs)
+        stdout, stderr = proc.communicate(timeout=min(float(timeout), float(settings.command_timeout_seconds)))
     except subprocess.TimeoutExpired as exc:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        else:
+            os.killpg(proc.pid, 15)
+        proc.wait(timeout=5)
         raise ToolExecutionError(f"Command timed out after {int(timeout)}s: {cmd!r}") from exc
 
     return {
         "command": cmd,
         "cwd": cwd or ".",
         "returncode": proc.returncode,
-        "stdout": (proc.stdout or "")[:16000],
-        "stderr": (proc.stderr or "")[:16000],
+        "stdout": (stdout or "")[:16000],
+        "stderr": (stderr or "")[:16000],
     }
 
 

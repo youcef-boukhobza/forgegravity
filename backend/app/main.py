@@ -13,6 +13,8 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session, select
 
 from app.agent.git_snapshots import has_git_repo
@@ -91,6 +93,13 @@ app.add_middleware(
 app.include_router(api_router)
 
 
+class WsIncomingModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: str
+    chat_id: int | str | None = None
+    payload: Any = None
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     origin = websocket.headers.get("origin")
@@ -120,6 +129,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         nonlocal connection_chat_id
         connection_chat_id = None
         chat_id = int(data.get("chat_id") or 0)
+        if chat_id in active_tasks:
+            await emit({"type": "error", "chat_id": chat_id, "message": "A run is already active for this chat."})
+            return
         text = str(data.get("text") or "").strip()
         requested_model = str(data.get("model") or "").strip()
 
@@ -390,6 +402,25 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                             wl_session.commit()
 
         async def _run() -> None:
+            def persist_generated(msg: dict[str, Any]) -> None:
+                with Session(get_engine()) as save_session:
+                    save_session.add(
+                        Message(
+                            chat_id=chat_id,
+                            role=msg["role"],
+                            content=msg.get("content", ""),
+                            tool_calls_json=(
+                                json.dumps(msg["tool_calls"])
+                                if msg.get("tool_calls")
+                                else None
+                            ),
+                            tool_call_id=msg.get("tool_call_id"),
+                            snapshot_sha=msg.get("snapshot_sha"),
+                            tool_mode=msg.get("tool_mode", tool_mode),
+                        )
+                    )
+                    save_session.commit()
+
             try:
                 generated = await run_react_loop(
                     chat_id=chat_id,
@@ -411,21 +442,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     command_whitelist=merged_whitelist,
                     on_command_whitelist_add=on_command_whitelist_add,
                     enable_tools=not general_chat,
+                    persist_message=persist_generated,
                 )
                 with Session(get_engine()) as save_session:
-                    for msg in generated:
-                        tc_json = json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else None
-                        save_session.add(
-                            Message(
-                                chat_id=chat_id,
-                                role=msg["role"],
-                                content=msg.get("content", ""),
-                                tool_calls_json=tc_json,
-                                tool_call_id=msg.get("tool_call_id"),
-                                snapshot_sha=msg.get("snapshot_sha"),
-                                tool_mode=msg.get("tool_mode", tool_mode),
-                            )
-                        )
                     db_chat = save_session.get(Chat, chat_id)
                     if db_chat:
                         db_chat.updated_at = utc_now()
@@ -448,7 +467,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     try:
         while True:
-            raw = await websocket.receive_json()
+            try:
+                raw = await websocket.receive_json()
+                inbound = WsIncomingModel.model_validate(raw)
+                raw = inbound.model_dump()
+            except ValidationError as exc:
+                await emit({"type": "error", "chat_id": connection_chat_id, "message": f"Invalid WebSocket message: {exc.errors()[0]['msg']}"})
+                continue
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                await emit({"type": "error", "chat_id": connection_chat_id, "message": f"Invalid WebSocket frame: {exc}"})
+                continue
             msg_type = raw.get("type")
 
             if msg_type == "ping":
@@ -504,3 +532,8 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         for task, cancel_event in active_tasks.values():
             cancel_event.set()
             task.cancel()
+
+
+_frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _frontend_dist.exists():
+    app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")

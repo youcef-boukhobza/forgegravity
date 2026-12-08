@@ -17,7 +17,6 @@ dependencies = [
     "pydantic-settings>=2.6.0",
     "nvidia-ml-py>=12.560.30",
     "psutil>=5.9.0",
-    "amdsmi>=6.0.0; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +24,8 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
 ]
+hardware-amd = ["amdsmi>=6.0.0"]
+database = ["alembic>=1.14.0"]
 
 [project.scripts]
 forgegravity = "app.cli:main"

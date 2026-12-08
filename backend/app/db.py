@@ -6,6 +6,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 from sqlmodel import Session, SQLModel, create_engine, select, text
+from sqlalchemy import event
 
 from app.config import settings
 from app.models import MascotState, Project, Setting
@@ -21,6 +22,7 @@ def get_engine(db_url: str | None = None):
             echo=False,
             connect_args={"check_same_thread": False},
         )
+        _configure_sqlite(_engine)
         return _engine
     if _engine is None:
         _engine = create_engine(
@@ -28,7 +30,18 @@ def get_engine(db_url: str | None = None):
             echo=False,
             connect_args={"check_same_thread": False},
         )
+        _configure_sqlite(_engine)
     return _engine
+
+
+def _configure_sqlite(engine) -> None:
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.close()
 
 
 def init_db(db_url: str | None = None, default_project_path: Path | None = None) -> None:

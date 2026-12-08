@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     default_context_length: int = 32768
     max_agent_iterations: int = 20
     max_file_bytes: int = 100 * 1024  # 100 KB
+    max_read_bytes: int = 5 * 1024 * 1024  # 5 MB
     max_pinned_file_bytes: int = 50 * 1024  # 50 KB per @mentioned / pinned file
     max_search_results: int = 50
     command_timeout_seconds: int = 60

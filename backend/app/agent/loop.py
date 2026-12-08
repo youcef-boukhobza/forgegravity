@@ -103,7 +103,7 @@ def smart_route_with_mode(
         return None, "none", "native"
 
     lower = user_text.lower()
-    is_coding = any(kw in lower for kw in _CODING_KEYWORDS)
+    is_coding = any(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", lower, re.IGNORECASE) for kw in _CODING_KEYWORDS)
 
     fit_rank = {"perfect": 0, "tight": 1, "cpu_offload": 2, "too_big": 3}
 
@@ -676,6 +676,7 @@ async def run_react_loop(
     command_whitelist: list[str] | set[str] | None = None,
     on_command_whitelist_add: Callable[[str, str], Awaitable[None]] | None = None,
     enable_tools: bool = True,
+    persist_message: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run up to 20 ReAct iterations, streaming tokens, approvals, and tool calls over WebSocket.
 
@@ -733,6 +734,12 @@ async def run_react_loop(
     ]
     read_file_cache: dict[Path, str] = {}
     generated_messages: list[dict[str, Any]] = []
+
+    def _persist_generated(msg: dict[str, Any]) -> None:
+        generated_messages.append(msg)
+        if persist_message is not None:
+            persist_message(msg)
+
     had_tool_success = False
     did_nudge_code = False
     last_tool_signature: str | None = None
@@ -778,7 +785,7 @@ async def run_react_loop(
             messages.append({"role": "user", "content": f"Tool `{tool_name}` result:\n{content}"})
         else:
             messages.append(tool_msg)
-        generated_messages.append(tool_msg)
+        _persist_generated(tool_msg)
 
     for _iteration in range(settings.max_agent_iterations):
         if cancel_event and cancel_event.is_set():
@@ -826,20 +833,47 @@ async def run_react_loop(
         messages[:] = _trim_context_messages(
             messages, context_length, ollama_tools, current_user_text=user_text
         )
-        async for chunk in ollama_client.chat_stream(
-            model=model,
-            messages=messages,
-            tools=ollama_tools,
-            context_length=context_length,
-        ):
-            if cancel_event and cancel_event.is_set():
-                break
+        try:
+            async for chunk in ollama_client.chat_stream(
+                model=model,
+                messages=messages,
+                tools=ollama_tools,
+                context_length=context_length,
+            ):
+                if cancel_event and cancel_event.is_set():
+                    break
 
-            delta, chunk_calls = _extract_chunk_fields(chunk)
-            if delta:
-                await _process_visible_delta(thought_filter.feed(delta))
-            if chunk_calls and enable_tools:
-                collected_tool_calls.extend(chunk_calls)
+                delta, chunk_calls = _extract_chunk_fields(chunk)
+                if delta:
+                    await _process_visible_delta(thought_filter.feed(delta))
+                if chunk_calls and enable_tools:
+                    collected_tool_calls.extend(chunk_calls)
+        except BaseException as exc:
+            raw_assistant_content = "".join(assistant_text_parts)
+            partial_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": raw_assistant_content,
+                "tool_mode": tool_mode,
+            }
+            if collected_tool_calls:
+                partial_msg["tool_calls"] = [
+                    {
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                    }
+                    for tc in collected_tool_calls
+                ]
+            _persist_generated(partial_msg)
+            for tc in collected_tool_calls:
+                _persist_generated(
+                    {
+                        "role": "tool",
+                        "content": "Synthetic result: cancelled or disconnected before tool execution.",
+                        "tool_call_id": tc.get("call_id", f"synthetic_{uuid.uuid4().hex[:8]}"),
+                        "tool_mode": tool_mode,
+                    }
+                )
+            raise
 
         await _process_visible_delta(thought_filter.finish())
         raw_assistant_content = "".join(assistant_text_parts)
@@ -866,7 +900,7 @@ async def run_react_loop(
                     "tool_mode": tool_mode,
                 }
                 messages.append(assistant_msg)
-                generated_messages.append(assistant_msg)
+                _persist_generated(assistant_msg)
                 break
 
         if pending_text_parts:
@@ -907,7 +941,7 @@ async def run_react_loop(
                 "tool_mode": tool_mode,
             }
             messages.append(assistant_msg)
-            generated_messages.append(assistant_msg)
+            _persist_generated(assistant_msg)
             break
 
         assistant_msg = {
@@ -926,7 +960,7 @@ async def run_react_loop(
             messages.append({"role": "assistant", "content": raw_assistant_content})
         else:
             messages.append(assistant_msg)
-        generated_messages.append(assistant_msg)
+        _persist_generated(assistant_msg)
 
         for tc in collected_tool_calls:
             if cancel_event and cancel_event.is_set():
