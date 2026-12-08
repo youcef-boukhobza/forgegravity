@@ -41,6 +41,12 @@ def list_dir(project_root: Path, path: str = ".") -> list[dict[str, Any]]:
     for child in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
         if child.name in _IGNORED_DIRS:
             continue
+        try:
+            resolved_child = child.resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not resolved_child.is_relative_to(Path(project_root).resolve()):
+            continue
         is_dir = child.is_dir()
         entries.append(
             {
@@ -93,8 +99,25 @@ def search_files(
 
     results: list[dict[str, Any]] = []
     glob_pattern = glob or "**/*"
+    if glob_pattern.startswith("/") or glob_pattern.startswith("\\") or glob_pattern.startswith("~"):
+        raise SecurityError("Search globs must be relative to the project root.")
+    if ".." in glob_pattern.replace("\\", "/").split("/") or re.match(r"^[A-Za-z]:", glob_pattern):
+        raise SecurityError("Search globs must not contain parent traversal or drive paths.")
 
-    for file_path in sorted(root.glob(glob_pattern)):
+    try:
+        candidates = sorted(root.glob(glob_pattern))
+    except (NotImplementedError, RuntimeError, ValueError) as exc:
+        raise ToolExecutionError(f"Invalid search glob: {glob_pattern!r}") from exc
+
+    for file_path in candidates:
+        try:
+            resolved = file_path.resolve()
+            resolved.relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not resolved.is_relative_to(root):
+            continue
+        file_path = resolved
         if not file_path.is_file():
             continue
         if any(part in _IGNORED_DIRS for part in file_path.relative_to(root).parts):
@@ -336,6 +359,11 @@ def list_project_files(
     matches: list[str] = []
     for file_path in sorted(root.rglob("*")):
         if not file_path.is_file():
+            continue
+        try:
+            resolved = file_path.resolve()
+            resolved.relative_to(root)
+        except (OSError, RuntimeError, ValueError):
             continue
         rel_parts = file_path.relative_to(root).parts
         if any(part in _IGNORED_DIRS for part in rel_parts):

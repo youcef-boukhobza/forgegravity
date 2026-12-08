@@ -130,9 +130,25 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       init.signal.addEventListener("abort", () => controller.abort(), { once: true });
     }
   }
+  let sessionToken = sessionStorage.getItem("forgegravity_session_token");
+  if (!sessionToken && ["POST", "PATCH", "PUT", "DELETE"].includes((init?.method || "GET").toUpperCase())) {
+    try {
+      const bootstrap = await fetch("/api/bootstrap", { credentials: "same-origin" });
+      if (bootstrap.ok) {
+        const data = await bootstrap.json() as { session_token: string };
+        sessionToken = data.session_token;
+        sessionStorage.setItem("forgegravity_session_token", data.session_token);
+      }
+    } catch {
+      // The request below will return the backend's explicit auth error.
+    }
+  }
   try {
     const res = await fetch(url, {
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(sessionToken ? { "X-Forgegravity-Token": sessionToken } : {}),
+      },
       ...init,
       signal: controller.signal,
     });

@@ -61,28 +61,24 @@ def create_git_snapshot(project_root: str | Path, chat_id: int, turn: int) -> st
     if not has_git_repo(root):
         return None
 
-    add_res = _run_git(root, ["add", "-A"])
-    if add_res.returncode != 0:
-        raise ToolExecutionError(f"git add failed: {add_res.stderr.strip() or add_res.stdout.strip()}")
-
-    commit_msg = f"snapshot: {chat_id} turn {turn}"
-    commit_res = _run_git(
-        root,
-        [*_GIT_IDENTITY_FLAGS, "commit", "--allow-empty", "-m", commit_msg],
-    )
-    if commit_res.returncode != 0:
-        raise ToolExecutionError(
-            f"git snapshot commit failed: {commit_res.stderr.strip() or commit_res.stdout.strip()}"
-        )
-
-    head_res = _run_git(root, ["rev-parse", "HEAD"])
-    if head_res.returncode != 0:
-        raise ToolExecutionError(f"git rev-parse HEAD failed: {head_res.stderr.strip()}")
-    return head_res.stdout.strip()
+    stash_res = _run_git(root, ["-c", "commit.gpgsign=false", "stash", "create", f"forgegravity snapshot {chat_id} turn {turn}"])
+    if stash_res.returncode != 0:
+        raise ToolExecutionError(f"git stash create failed: {stash_res.stderr.strip() or stash_res.stdout.strip()}")
+    sha = stash_res.stdout.strip()
+    if not sha:
+        head_res = _run_git(root, ["rev-parse", "HEAD"])
+        if head_res.returncode != 0:
+            raise ToolExecutionError(f"git rev-parse HEAD failed: {head_res.stderr.strip()}")
+        sha = head_res.stdout.strip()
+    ref = f"refs/forgegravity/{int(chat_id)}/{int(turn)}"
+    update_res = _run_git(root, ["update-ref", ref, sha])
+    if update_res.returncode != 0:
+        raise ToolExecutionError(f"git update-ref failed: {update_res.stderr.strip() or update_res.stdout.strip()}")
+    return sha
 
 
-def undo_git_snapshot(project_root: str | Path, sha: str) -> dict[str, Any]:
-    """Hard-reset the repository back to `sha`."""
+def undo_git_snapshot(project_root: str | Path, sha: str, confirm_dirty: bool = True) -> dict[str, Any]:
+    """Restore snapshot differences without resetting the user's branch."""
     root = Path(project_root).resolve()
     if not has_git_repo(root):
         raise ToolExecutionError("Git repository is not initialized. Initialize Git first.")
@@ -90,9 +86,36 @@ def undo_git_snapshot(project_root: str | Path, sha: str) -> dict[str, Any]:
         raise ToolExecutionError(f"Invalid snapshot SHA: {sha!r}")
 
     target_sha = sha.strip()
-    reset_res = _run_git(root, ["reset", "--hard", target_sha])
-    if reset_res.returncode != 0:
-        raise ToolExecutionError(
-            f"git reset --hard failed: {reset_res.stderr.strip() or reset_res.stdout.strip()}"
-        )
-    return {"ok": True, "sha": target_sha}
+
+    diff_res = _run_git(root, ["diff", "--name-status", target_sha, "--"])
+    changed = diff_res.stdout.strip()
+    working_res = _run_git(root, ["diff", "--name-status", "--"])
+    dirty = working_res.stdout.strip()
+    if dirty and not confirm_dirty:
+        return {
+            "ok": False,
+            "sha": target_sha,
+            "requires_confirmation": True,
+            "diff": working_res.stdout,
+            "snapshot_diff": changed,
+        }
+
+    paths_res = _run_git(root, ["diff", "--name-only", target_sha, "--"])
+    paths = [line.strip() for line in paths_res.stdout.splitlines() if line.strip()]
+    if paths:
+        restore_res = _run_git(root, ["restore", "--source", target_sha, "--worktree", "--", *paths])
+        if restore_res.returncode != 0:
+            raise ToolExecutionError(f"git restore failed: {restore_res.stderr.strip() or restore_res.stdout.strip()}")
+
+    untracked_res = _run_git(root, ["ls-files", "--others", "--exclude-standard"])
+    snapshot_files_res = _run_git(root, ["ls-tree", "-r", "--name-only", target_sha])
+    snapshot_files = set(snapshot_files_res.stdout.splitlines())
+    removed: list[str] = []
+    for rel in untracked_res.stdout.splitlines():
+        if rel and rel not in snapshot_files:
+            candidate = (root / rel).resolve()
+            if candidate.is_relative_to(root) and candidate.is_file():
+                candidate.unlink()
+                removed.append(rel)
+
+    return {"ok": True, "sha": target_sha, "removed": removed}

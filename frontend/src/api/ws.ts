@@ -71,7 +71,10 @@ export class ForgeWebSocket {
     }
 
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const params = new URLSearchParams();
+    const token = sessionStorage.getItem("forgegravity_session_token");
+    if (token) params.set("token", token);
+    const wsUrl = `${protocol}//${window.location.host}/ws${params.size ? `?${params.toString()}` : ""}`;
     const socket = new WebSocket(wsUrl);
     this.ws = socket;
 

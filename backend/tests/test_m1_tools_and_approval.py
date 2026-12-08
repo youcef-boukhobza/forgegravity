@@ -64,7 +64,7 @@ def test_run_command_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr("app.agent.tools.subprocess.run", fake_run)
 
     with pytest.raises(ToolExecutionError, match="timed out after 60s"):
-        run_command(tmp_path, "python -c 'import time; time.sleep(120)'")
+        run_command(tmp_path, "sleep 120")
 
 
 class _SingleEditOllamaClient:
@@ -395,14 +395,22 @@ async def test_git_snapshot_created(tmp_path: Path) -> None:
     snap_evt = next(e for e in events if e["type"] == "snapshot")
     assert snap_evt["sha"]
 
-    log_proc = subprocess.run(
-        ["git", "log", "-1", "--pretty=%s"],
+    head_proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
         check=True,
     )
-    assert log_proc.stdout.strip() == "snapshot: 42 turn 3"
+    private_ref = subprocess.run(
+        ["git", "rev-parse", "refs/forgegravity/42/3"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert private_ref.stdout.strip() == snap_evt["sha"]
+    assert head_proc.stdout.strip()
     assert generated[-1]["snapshot_sha"] == snap_evt["sha"]
 
 

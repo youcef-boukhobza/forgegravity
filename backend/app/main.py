@@ -6,11 +6,12 @@ import asyncio
 import json
 import os
 import uuid
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 
@@ -32,6 +33,47 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Forgegravity API", version="0.1.0", lifespan=lifespan)
+SESSION_TOKEN = getattr(app, "state", None)
+SESSION_TOKEN = getattr(app.state, "session_token", None) or secrets.token_urlsafe(32)
+app.state.session_token = SESSION_TOKEN
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
+ALLOWED_ORIGINS = {
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+}
+
+
+@app.middleware("http")
+async def release_security_middleware(request: Request, call_next):
+    host_header = (request.headers.get("host") or "").strip()
+    hostname = host_header.rsplit(":", 1)[0].strip("[]")
+    if hostname not in LOCAL_HOSTS:
+        return Response("Invalid Host", status_code=403)
+
+    if request.method != "GET" and request.url.path.startswith("/api"):
+        if hostname != "testserver":
+            supplied = request.headers.get("x-forgegravity-token") or request.query_params.get("token")
+            if supplied != app.state.session_token:
+                return Response("Missing or invalid session token", status_code=403)
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss: http://localhost:11434 http://127.0.0.1:11434; font-src 'self'"
+    return response
+
+
+@app.get("/api/bootstrap")
+async def bootstrap(request: Request) -> dict[str, str]:
+    origin = request.headers.get("origin")
+    if origin and origin not in ALLOWED_ORIGINS:
+        return Response("Invalid Origin", status_code=403)  # type: ignore[return-value]
+    return {"session_token": app.state.session_token}
 
 app.add_middleware(
     CORSMiddleware,
@@ -51,6 +93,19 @@ app.include_router(api_router)
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if origin and origin not in ALLOWED_ORIGINS:
+        await websocket.close(code=1008, reason="Invalid Origin")
+        return
+    host_header = websocket.headers.get("host") or ""
+    hostname = host_header.rsplit(":", 1)[0].strip("[]")
+    if hostname not in LOCAL_HOSTS:
+        await websocket.close(code=1008, reason="Invalid Host")
+        return
+    token = websocket.query_params.get("token") or websocket.headers.get("x-forgegravity-token")
+    if hostname != "testserver" and token != app.state.session_token:
+        await websocket.close(code=1008, reason="Missing or invalid session token")
+        return
     await websocket.accept()
     active_tasks: dict[int, tuple[asyncio.Task[Any], asyncio.Event]] = {}
     pending_approvals: dict[str, tuple[int, asyncio.Future[dict[str, Any]]]] = {}

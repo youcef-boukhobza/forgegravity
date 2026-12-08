@@ -73,7 +73,8 @@ def test_denylist_commands_blocked(cmd: str) -> None:
 def test_safe_commands_allowed() -> None:
     validate_command("pytest -q")
     validate_command("git status")
-    validate_command("npm run dev")
+    with pytest.raises(SecurityError):
+        validate_command("npm run dev")
 
 
 def test_edit_file_ambiguity_rejected(tmp_path: Path) -> None:

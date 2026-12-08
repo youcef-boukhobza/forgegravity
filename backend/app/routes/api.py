@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,16 @@ def _load_json_list(raw: str) -> list[str]:
     return []
 
 
+def _validate_ollama_url(raw: str) -> str:
+    value = raw.strip()
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="ollama_url must use http or https.")
+    if parsed.username or parsed.password or parsed.fragment:
+        raise HTTPException(status_code=400, detail="ollama_url must not contain credentials or fragments.")
+    return value
+
+
 class SettingsUpdateRequest(BaseModel):
     ollama_url: str | None = None
     selected_model: str | None = None
@@ -69,6 +81,7 @@ class SettingsUpdateRequest(BaseModel):
 
 class ProjectOpenRequest(BaseModel):
     path: str
+    confirm_broad_scope: bool = False
 
 
 class PinFileRequest(BaseModel):
@@ -99,6 +112,7 @@ class SmartRouteRequest(BaseModel):
 
 class UndoSnapshotRequest(BaseModel):
     sha: str
+    confirm_dirty: bool = True
 
 
 def _get_or_detect_hardware(session: Session, refresh: bool = False) -> HardwareProfile:
@@ -258,7 +272,7 @@ def complete_onboarding(
     lang = payload.language.strip().lower()
     if lang not in _VALID_LANGUAGES:
         lang = "ar"
-    set_setting(session, "ollama_url", payload.ollama_url.strip())
+    set_setting(session, "ollama_url", _validate_ollama_url(payload.ollama_url))
     set_setting(session, "selected_model", payload.selected_model.strip())
     set_setting(session, "context_length", str(max(1024, payload.context_length)))
     set_setting(session, "language", lang)
@@ -299,7 +313,7 @@ def update_settings(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     if payload.ollama_url is not None:
-        set_setting(session, "ollama_url", payload.ollama_url.strip())
+        set_setting(session, "ollama_url", _validate_ollama_url(payload.ollama_url))
     if payload.selected_model is not None:
         set_setting(session, "selected_model", payload.selected_model.strip())
     if payload.context_length is not None:
@@ -475,6 +489,22 @@ def open_project(
     if not target.exists() or not target.is_dir():
         raise HTTPException(status_code=400, detail="Project path must be an existing directory.")
 
+    broad_roots = {Path.home().resolve()}
+    broad_roots.update(p.resolve() for p in (Path("/"), Path("C:\\").resolve(), Path("C:/").resolve()))
+    for name in ("Windows", "Program Files", "Program Files (x86)", "System", "Library", "etc", "usr", "var", "bin", "sbin"):
+        candidate = Path(name)
+        if candidate.is_absolute():
+            broad_roots.add(candidate.resolve())
+    is_broad = target in broad_roots or target.parent == target
+    if not is_broad:
+        lower = str(target).lower()
+        is_broad = lower in {"/etc", "/usr", "/var", "/bin", "/sbin", "c:\\windows", "c:\\program files"}
+    if is_broad and not payload.confirm_broad_scope:
+        raise HTTPException(
+            status_code=400,
+            detail="Broad scope requires confirm_broad_scope=true after a warning dialog.",
+        )
+
     existing = session.exec(select(Project).where(Project.path == str(target))).first()
     if existing:
         existing.last_opened = utc_now()
@@ -604,7 +634,7 @@ def undo_chat_snapshot(
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found.")
     try:
-        return undo_git_snapshot(Path(project.path), payload.sha)
+        return undo_git_snapshot(Path(project.path), payload.sha, payload.confirm_dirty)
     except ToolExecutionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

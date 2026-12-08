@@ -26,7 +26,7 @@ from app.agent.tools import (
 from app.config import settings
 from app.ollama_client import OllamaClient
 from app.recommender import OllamaModelInfo, RecommendedModel, parse_params
-from app.security import SecurityError, resolve_project_path, validate_command
+from app.security import SecurityError, is_safe_command, resolve_project_path, validate_command
 
 EmitFn = Callable[[dict[str, Any]], Awaitable[None]]
 ApprovalFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -224,18 +224,6 @@ def is_dangerous_command(cmd: str) -> bool:
     return any(p.search(normalized) for p in _DANGEROUS_COMMAND_PATTERNS)
 
 
-def is_safe_command(cmd: str) -> bool:
-    """Return True if a command is a simple read-only/test command without shell chaining."""
-    normalized = " ".join((cmd or "").strip().split())
-    if not normalized or is_dangerous_command(normalized):
-        return False
-    if any(tok in normalized for tok in ("&&", "||", ";", "|", ">", "<", "`", "$(")):
-        return False
-    lower = normalized.lower()
-    for prefix in _SAFE_COMMAND_PREFIXES:
-        if lower == prefix or lower.startswith(prefix + " "):
-            return True
-    return False
 
 
 def should_request_approval(
@@ -245,9 +233,35 @@ def should_request_approval(
     *,
     diff_lines: int = 0,
     cmd: str = "",
+    path: str = "",
+    tainted: bool = False,
 ) -> bool:
     """Decide whether a tool invocation should pause for user confirmation."""
     mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "auto"
+    lower_path = path.lower().replace("\\", "/")
+    sensitive = (
+        lower_path.endswith(
+            (
+                "package.json",
+                "pyproject.toml",
+                "setup.py",
+                "setup.cfg",
+                "conftest.py",
+                "makefile",
+                "tox.ini",
+                "noxfile.py",
+            )
+        )
+        or lower_path.endswith((".sh", ".ps1", ".bat"))
+        or lower_path.startswith(".github/workflows/")
+        or "/.husky/" in f"/{lower_path}"
+        or "/hooks/" in f"/{lower_path}"
+    )
+
+    if sensitive:
+        return True
+    if tainted and tool_name in ("run_command", "edit_file", "create_file", "write_file"):
+        return True
     if mode == "yolo":
         return False
 
