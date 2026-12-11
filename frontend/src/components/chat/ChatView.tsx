@@ -62,6 +62,7 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     showWelcomeOverlay,
     activeToolMode,
     agentStatus,
+    approvalMode,
     addUserMessage,
     addSystemMessage,
     startAssistantMessage,
@@ -311,8 +312,8 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
   }
 
   return (
-    <main className="relative z-10 flex min-h-[calc(100vh-80px)] min-w-0 flex-1 flex-col justify-between">
-      <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col px-4 py-6">
+    <main className="relative z-10 flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col overflow-y-auto px-4 py-6">
         {!isGeneralChat && activeProject && (gitWarningVisible || activeProject.hasGit === false) && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-4 py-3 text-[13px] text-[#FDE68A]">
             <div className="flex items-center gap-2.5">
@@ -328,6 +329,13 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
               <GitBranch className="h-3.5 w-3.5 text-[#FBBF24]" />
               <span>{t("git.init_button")}</span>
             </GlassButton>
+          </div>
+        )}
+
+        {approvalMode === "yolo" && (
+          <div role="alert" data-testid="yolo-banner" className="mb-4 flex items-center gap-2.5 rounded-2xl border border-[#EF4444]/60 bg-[#EF4444]/15 px-4 py-2.5 text-[12.5px] font-semibold text-[#FECACA]">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            <span>YOLO mode is active: destructive and hard-block rules still apply.</span>
           </div>
         )}
 

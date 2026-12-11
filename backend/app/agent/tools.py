@@ -6,7 +6,9 @@ import difflib
 import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,20 @@ _IGNORED_DIRS = {
     "build",
     ".next",
 }
+_MAX_COMMAND_OUTPUT_BYTES = 16_000
+_SERVER_COMMAND = re.compile(
+    r"^\s*(?:"
+    r"node(?:\.exe)?(?:\s|$)|"
+    r"npm(?:\.cmd)?\s+run\s+dev(?:\s|$)|"
+    r"npm(?:\.cmd)?\s+start(?:\s|$)|"
+    r"uvicorn(?:\s|$)|"
+    r"flask\s+run(?:\s|$)|"
+    r"python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+manage\.py\s+runserver(?:\s|$)"
+    r")",
+    re.IGNORECASE,
+)
+_BACKGROUND_PROCESSES: dict[int, subprocess.Popen] = {}
+_BACKGROUND_PROCESSES_LOCK = threading.Lock()
 
 
 class ToolExecutionError(RuntimeError):
@@ -437,7 +453,7 @@ def run_command(
     cwd: str = ".",
     timeout: float = 60.0,
 ) -> dict[str, Any]:
-    """Validate and execute a shell command inside `project_root` with a 60s timeout."""
+    """Run a project command, leaving likely servers and timed-out work in background."""
     try:
         validate_command(cmd)
         work_dir = resolve_project_path(project_root, cwd or ".")
@@ -457,9 +473,6 @@ def run_command(
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
         "env": scrubbed_env,
     }
     if os.name == "nt":
@@ -469,27 +482,179 @@ def run_command(
 
     try:
         proc = subprocess.Popen(cmd, shell=True, **popen_kwargs)
-        stdout, stderr = proc.communicate(timeout=min(float(timeout), float(settings.command_timeout_seconds)))
-    except subprocess.TimeoutExpired as exc:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-            )
-        else:
-            os.killpg(proc.pid, 15)
-        proc.wait(timeout=5)
-        raise ToolExecutionError(f"Command timed out after {int(timeout)}s: {cmd!r}") from exc
+    except OSError as exc:
+        raise ToolExecutionError(f"Could not start command {cmd!r}: {exc}") from exc
 
+    output, output_lock, readers = _start_output_readers(proc)
+    if _is_known_server_command(cmd):
+        try:
+            proc.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            _register_background_process(proc)
+            return _background_process_result(cmd, cwd, proc, output, output_lock)
+        _join_output_readers(readers)
+        return _command_result(cmd, cwd, proc, output, output_lock)
+
+    effective_timeout = min(float(timeout), float(settings.command_timeout_seconds))
+    try:
+        proc.wait(timeout=effective_timeout)
+    except subprocess.TimeoutExpired:
+        _register_background_process(proc)
+        return _background_process_result(cmd, cwd, proc, output, output_lock)
+
+    _join_output_readers(readers)
+    return _command_result(cmd, cwd, proc, output, output_lock)
+
+
+def _start_output_readers(
+    proc: subprocess.Popen,
+) -> tuple[dict[str, bytearray], threading.Lock, list[threading.Thread]]:
+    output = {"stdout": bytearray(), "stderr": bytearray()}
+    output_lock = threading.Lock()
+    readers: list[threading.Thread] = []
+
+    def drain(name: str, stream: Any) -> None:
+        while True:
+            chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+            if not chunk:
+                return
+            with output_lock:
+                remaining = _MAX_COMMAND_OUTPUT_BYTES - len(output[name])
+                if remaining > 0:
+                    output[name].extend(chunk[:remaining])
+
+    for name in ("stdout", "stderr"):
+        stream = getattr(proc, name)
+        if stream is None:
+            continue
+        reader = threading.Thread(target=drain, args=(name, stream), daemon=True)
+        reader.start()
+        readers.append(reader)
+
+    return output, output_lock, readers
+
+
+def _join_output_readers(readers: list[threading.Thread]) -> None:
+    for reader in readers:
+        reader.join(timeout=0.25)
+
+
+def _decoded_output(
+    output: dict[str, bytearray], output_lock: threading.Lock
+) -> tuple[str, str]:
+    with output_lock:
+        stdout = bytes(output["stdout"]).decode("utf-8", errors="replace")
+        stderr = bytes(output["stderr"]).decode("utf-8", errors="replace")
+    return stdout, stderr
+
+
+def _command_result(
+    cmd: str,
+    cwd: str,
+    proc: subprocess.Popen,
+    output: dict[str, bytearray],
+    output_lock: threading.Lock,
+) -> dict[str, Any]:
+    stdout, stderr = _decoded_output(output, output_lock)
     return {
         "command": cmd,
         "cwd": cwd or ".",
         "returncode": proc.returncode,
-        "stdout": (stdout or "")[:16000],
-        "stderr": (stderr or "")[:16000],
+        "stdout": stdout,
+        "stderr": stderr,
     }
+
+
+def _is_known_server_command(cmd: str) -> bool:
+    return bool(_SERVER_COMMAND.match(cmd))
+
+
+def _register_background_process(proc: subprocess.Popen) -> None:
+    with _BACKGROUND_PROCESSES_LOCK:
+        _BACKGROUND_PROCESSES[proc.pid] = proc
+
+
+def _background_process_result(
+    cmd: str,
+    cwd: str,
+    proc: subprocess.Popen,
+    output: dict[str, bytearray],
+    output_lock: threading.Lock,
+) -> dict[str, Any]:
+    stdout, stderr = _decoded_output(output, output_lock)
+    message = (
+        "Process started successfully in the background "
+        f"(PID: {proc.pid}). It is likely running on a port (e.g., 3000 or 5173)."
+    )
+    return {
+        "command": cmd,
+        "cwd": cwd or ".",
+        "returncode": None,
+        "stdout": stdout,
+        "stderr": stderr,
+        "background": True,
+        "pid": proc.pid,
+        "message": message,
+    }
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        result = subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode != 0 and proc.poll() is None:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise ToolExecutionError(
+                f"Could not stop background process {proc.pid}: {detail or 'taskkill failed'}"
+            )
+        proc.wait(timeout=5)
+        return
+
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait(timeout=5)
+
+
+def stop_background_process(pid: int) -> dict[str, Any]:
+    """Stop a process tree previously started by this tool in this backend session."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ToolExecutionError("PID must be a positive integer.")
+
+    with _BACKGROUND_PROCESSES_LOCK:
+        proc = _BACKGROUND_PROCESSES.get(pid)
+        if proc is None:
+            raise ToolExecutionError(
+                f"Background process PID {pid} was not started by this session."
+            )
+        if proc.poll() is not None:
+            _BACKGROUND_PROCESSES.pop(pid, None)
+            return {"pid": pid, "stopped": False, "message": "Process had already exited."}
+
+        _terminate_process_tree(proc)
+        proc.wait(timeout=5)
+        _BACKGROUND_PROCESSES.pop(pid, None)
+
+    return {"pid": pid, "stopped": True}
 
 
 def get_tools_for_model(

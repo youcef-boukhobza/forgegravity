@@ -4,12 +4,13 @@ export type WsIncomingEvent =
   | { type: "token"; chat_id: number; delta: string }
   | {
       type: "tool_call";
+      chat_id?: number;
       call_id: string;
       name: string;
       args: Record<string, unknown>;
       tool_mode?: "native" | "text_based";
     }
-  | { type: "tool_result"; call_id: string; tool_name?: string; path?: string; result: string | null; error: string | null }
+  | { type: "tool_result"; chat_id?: number; call_id: string; tool_name?: string; path?: string; result: string | null; error: string | null }
   | { type: "tool_parse_warning"; chat_id: number; message: string }
   | {
       type: "approval_request";
@@ -42,6 +43,8 @@ export type WsIncomingEvent =
       stdout: string;
       stderr: string;
       returncode: number;
+      background?: boolean;
+      pid?: number;
     }
   | { type: "error"; message: string }
   | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" | "general" }
@@ -56,6 +59,13 @@ export type WsIncomingEvent =
     }
   | { type: "project_switched"; project_id: number | null };
 
+export function isEventForChat(event: WsIncomingEvent, activeChatId: number | null): boolean {
+  if (!("chat_id" in event) || event.chat_id === undefined) {
+    return event.type === "pong" || event.type === "echo" || event.type === "mascot_state";
+  }
+  return activeChatId === null || event.chat_id === activeChatId;
+}
+
 export class ForgeWebSocket {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
@@ -64,18 +74,38 @@ export class ForgeWebSocket {
   private listeners = new Set<(event: WsIncomingEvent) => void>();
   private statusListeners = new Set<(connected: boolean) => void>();
 
+  async refreshSessionToken(): Promise<string | null> {
+    try {
+      const response = await fetch("/api/bootstrap", { credentials: "same-origin" });
+      if (!response.ok) return null;
+      const data = await response.json() as { session_token?: string };
+      if (!data.session_token) return null;
+      sessionStorage.setItem("forgegravity_session_token", data.session_token);
+      return data.session_token;
+    } catch {
+      return null;
+    }
+  }
+
   connect(): void {
     this.shouldReconnect = true;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
 
+    void this.openConnection();
+  }
+
+  private async openConnection(): Promise<void> {
+    if (!this.shouldReconnect) return;
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    let token = await this.refreshSessionToken();
+    if (!token) token = sessionStorage.getItem("forgegravity_session_token");
     const params = new URLSearchParams();
-    const token = sessionStorage.getItem("forgegravity_session_token");
     if (token) params.set("token", token);
     const wsUrl = `${protocol}//${window.location.host}/ws${params.size ? `?${params.toString()}` : ""}`;
     const socket = new WebSocket(wsUrl);
+    this.ws = socket;
     this.ws = socket;
 
     socket.onopen = () => {

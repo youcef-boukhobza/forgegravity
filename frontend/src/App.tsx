@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LayoutGroup, MotionConfig } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { Toaster, toast } from "sonner";
 import { api } from "@/api/client";
-import { forgeWs } from "@/api/ws";
+import { forgeWs, isEventForChat } from "@/api/ws";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatView } from "@/components/chat/ChatView";
 import { TopBar } from "@/components/chat/TopBar";
-import { CodeViewerPanel } from "@/components/ide/CodeViewerPanel";
-import { MascotController } from "@/components/mascot/MascotController";
+const CodeViewerPanel = lazy(() => import("@/components/ide/CodeViewerPanel").then((m) => ({ default: m.CodeViewerPanel })));
+const MascotController = lazy(() => import("@/components/mascot/MascotController").then((m) => ({ default: m.MascotController })));
 import { OnboardingWizard } from "@/components/onboarding/OnboardingWizard";
 import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
 import { AmbientBackground } from "@/components/ui/AmbientBackground";
@@ -194,7 +194,7 @@ function ForgeAppShell() {
     setActiveToolMode,
   ]);
 
-  // Global Hotkeys: Ctrl+K, Ctrl+N, Ctrl+O, Ctrl+,, Ctrl+/, Esc
+  // Global Hotkeys: Ctrl+K, Ctrl+Shift+N, Ctrl+O, Ctrl+,, Ctrl+/, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -219,7 +219,7 @@ function ForgeAppShell() {
         setShortcutsOpen(true);
         return;
       }
-      if (mod && e.key.toLowerCase() === "n") {
+      if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         const st = useAppStore.getState();
         void api
@@ -325,6 +325,7 @@ function ForgeAppShell() {
     });
     const unsubEvents = forgeWs.onEvent((evt) => {
       const currentActiveChatId = useAppStore.getState().activeChatId;
+      if (!isEventForChat(evt, currentActiveChatId)) return;
       switch (evt.type) {
         case "chat_meta":
           setActiveChatId(evt.chat_id);
@@ -376,6 +377,7 @@ function ForgeAppShell() {
           }
           break;
         case "tool_result": {
+          setAgentStatus("thinking", null);
           resolveToolCall(evt.call_id, evt.result, evt.error);
           if (
             !evt.error &&
@@ -410,12 +412,15 @@ function ForgeAppShell() {
           setAgentStatus(evt.status, evt.detail ?? null);
           break;
         case "terminal_output":
+          setAgentStatus("running_command", evt.cmd);
           addTerminalEntry({
             cmd: evt.cmd,
             cwd: evt.cwd ?? ".",
             stdout: evt.stdout,
             stderr: evt.stderr,
             returncode: evt.returncode,
+            background: evt.background,
+            pid: evt.pid,
           });
           break;
         case "tool_parse_warning":
@@ -494,7 +499,7 @@ function ForgeAppShell() {
   const showOnboarding = onboardingCompleted === false || forceWizard;
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden">
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden">
       <AmbientBackground />
 
       {onboardingCompleted === null ? (
@@ -511,12 +516,12 @@ function ForgeAppShell() {
             onOpenSetup={() => setForceWizard(true)}
             onOpenModelSettings={() => openSettings("models")}
           />
-          <div className="relative flex min-h-[calc(100vh-76px)] items-start gap-2">
+          <div className="relative flex flex-1 overflow-hidden">
             <ChatSidebar />
             <ChatView onOpenModelSettings={() => openSettings("models")} />
-            <CodeViewerPanel />
+            <Suspense fallback={null}><CodeViewerPanel /></Suspense>
           </div>
-          <MascotController onOpenSettings={() => openSettings("models")} />
+          <Suspense fallback={null}><MascotController onOpenSettings={() => openSettings("models")} /></Suspense>
           <ModelSettingsDialog
             open={modelSettingsOpen}
             initialTab={settingsTab}

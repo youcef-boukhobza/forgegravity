@@ -21,6 +21,7 @@ from app.agent.tools import (
     preview_edit_file_details,
     read_file,
     run_command,
+    stop_background_process,
     write_file,
 )
 from app.config import settings
@@ -992,6 +993,7 @@ async def run_react_loop(
             await emit(
                 {
                     "type": "tool_call",
+                    "chat_id": chat_id,
                     "call_id": call_id,
                     "name": tool_name,
                     "args": tool_args,
@@ -1048,6 +1050,7 @@ async def run_react_loop(
                             await emit(
                                 {
                                     "type": "tool_result",
+                                    "chat_id": chat_id,
                                     "call_id": call_id,
                                     "result": None,
                                     "error": reject_msg,
@@ -1135,6 +1138,7 @@ async def run_react_loop(
                             await emit(
                                 {
                                     "type": "tool_result",
+                                    "chat_id": chat_id,
                                     "call_id": call_id,
                                     "result": None,
                                     "error": reject_msg,
@@ -1240,18 +1244,28 @@ async def run_react_loop(
                         }
                     )
                     cmd_result = await asyncio.to_thread(run_command, project_root, cmd, cwd, 60.0)
-                    await emit(
-                        {
-                            "type": "terminal_output",
-                            "chat_id": chat_id,
-                            "cmd": cmd,
-                            "cwd": cwd,
-                            "stdout": cmd_result.get("stdout", ""),
-                            "stderr": cmd_result.get("stderr", ""),
-                            "returncode": cmd_result.get("returncode", 0),
-                        }
-                    )
+                    terminal_event: dict[str, Any] = {
+                        "type": "terminal_output",
+                        "chat_id": chat_id,
+                        "cmd": cmd,
+                        "cwd": cwd,
+                        "stdout": cmd_result.get("stdout", "")
+                        or cmd_result.get("message", ""),
+                        "stderr": cmd_result.get("stderr", ""),
+                        "returncode": 0
+                        if cmd_result.get("background")
+                        else cmd_result.get("returncode", 0),
+                    }
+                    if cmd_result.get("background"):
+                        terminal_event["background"] = True
+                        terminal_event["pid"] = cmd_result["pid"]
+                    await emit(terminal_event)
                     result_str = json.dumps(cmd_result, indent=2, ensure_ascii=False)
+                elif tool_name == "stop_background_process":
+                    stop_result = await asyncio.to_thread(
+                        stop_background_process, tool_args.get("pid")
+                    )
+                    result_str = json.dumps(stop_result, indent=2, ensure_ascii=False)
                 else:
                     if tool_name == "read_file":
                         try:
@@ -1282,6 +1296,7 @@ async def run_react_loop(
                     executed_write_signatures.add(sig)
                 tool_event: dict[str, Any] = {
                     "type": "tool_result",
+                    "chat_id": chat_id,
                     "call_id": call_id,
                     "tool_name": tool_name,
                     "result": result_str,
@@ -1291,12 +1306,13 @@ async def run_react_loop(
                     tool_event["path"] = str(tool_args.get("path", ""))
                 await emit(tool_event)
                 _append_tool_outcome(tool_name, call_id, result_str)
-            except (ToolExecutionError, KeyError, TypeError) as exc:
+            except Exception as exc:
                 err_msg = str(exc)
                 await emit({"type": "mascot_state", "state": "confused"})
                 await emit(
                     {
                         "type": "tool_result",
+                        "chat_id": chat_id,
                         "call_id": call_id,
                         "result": None,
                         "error": err_msg,

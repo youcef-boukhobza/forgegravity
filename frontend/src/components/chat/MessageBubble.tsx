@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Brain, Check, CheckCircle2, Copy, Flame, Paperclip, RotateCcw, User } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
+import { AlertTriangle, Brain, CheckCircle2, Flame, Paperclip, RotateCcw, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
@@ -18,42 +21,6 @@ interface MessageBubbleProps {
   retryDisabled?: boolean;
 }
 
-function CodeBlock({ code, lang }: { code: string; lang: string }) {
-  const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // clipboard unavailable
-    }
-  };
-
-  return (
-    <div dir="ltr" className="my-2.5 overflow-hidden rounded-xl border border-white/10 bg-[#0D1117] text-left">
-      <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.03] px-3 py-1.5">
-        <span className="font-mono text-[11px] uppercase tracking-wider text-[#9CA3AF]">
-          {lang || t("common.code")}
-        </span>
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[#9CA3AF] transition hover:bg-white/10 hover:text-white"
-        >
-          {copied ? <Check className="h-3 w-3 text-[#4ADE80]" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? t("common.copied") : t("common.copy")}</span>
-        </button>
-      </div>
-      <pre className="overflow-x-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-[#E6EDF3]">
-        <code>{code}</code>
-      </pre>
-    </div>
-  );
-}
-
 function RichContent({
   text,
   isStreaming,
@@ -64,39 +31,35 @@ function RichContent({
   hideCodeBlocks?: boolean;
 }) {
   const { t } = useTranslation();
-  const parts = text.split(/(```[\s\S]*?```)/g);
-
+  if (hideCodeBlocks) {
+    return (
+      <p className="text-[12px] text-[#9CA3AF]">
+        {t("chat.code_hidden_in_project")}
+      </p>
+    );
+  }
   return (
-    <div className="space-y-2 text-[14px] leading-relaxed text-[#E8EAED]">
-      {parts.map((part, idx) => {
-        if (part.startsWith("```") && part.endsWith("```")) {
-          if (hideCodeBlocks) {
-            return (
-              <p key={idx} className="text-[12px] text-[#9CA3AF]">
-                {t("chat.code_hidden_in_project")}
-              </p>
-            );
-          }
-          const inner = part.slice(3, -3);
-          const firstNewline = inner.indexOf("\n");
-          const lang = firstNewline >= 0 ? inner.slice(0, firstNewline).trim() : "";
-          const code = firstNewline >= 0 ? inner.slice(firstNewline + 1) : inner;
-          return <CodeBlock key={idx} code={code} lang={lang} />;
-        }
-
-        if (!part.trim()) return null;
-
-        return (
-          <p key={idx} dir="auto" className="whitespace-pre-wrap break-words">
-            {part}
-            {isStreaming && idx === parts.length - 1 && (
-              <span className="streaming-caret ms-0.5" aria-hidden="true">
-                ▍
-              </span>
-            )}
-          </p>
-        );
-      })}
+    <div className="space-y-2 text-[14px] leading-relaxed text-[#E8EAED] [&_a]:text-[#60A5FA] [&_blockquote]:border-s-2 [&_blockquote]:border-white/20 [&_blockquote]:ps-3 [&_li]:ms-5 [&_table]:block [&_table]:overflow-x-auto [&_p]:whitespace-pre-wrap [&_p]:break-words">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeHighlight]}
+        components={{
+          a: ({ href, children }) => (
+            <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+          ),
+          code: ({ className, children, ...props }) =>
+            className ? (
+              <code className={className} {...props}>{children}</code>
+            ) : (
+              <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[12.5px]" {...props}>{children}</code>
+            ),
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+      {isStreaming && text && (
+        <span className="streaming-caret ms-0.5" aria-hidden="true">▍</span>
+      )}
       {isStreaming && !text && (
         <span className="streaming-caret" aria-hidden="true">
           ▍

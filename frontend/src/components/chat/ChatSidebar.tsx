@@ -313,7 +313,7 @@ export function ChatSidebar() {
       />
       <aside
         aria-label={t("sidebar.title")}
-        className="glass-surface fixed top-3 bottom-3 start-3 z-50 flex w-72 shrink-0 flex-col p-3 !rounded-2xl lg:sticky lg:top-[76px] lg:bottom-auto lg:z-20 lg:ms-3 lg:mb-3 lg:h-[calc(100vh-88px)]"
+        className="glass-surface fixed top-3 bottom-3 start-3 z-50 flex w-72 shrink-0 flex-col overflow-y-auto p-3 !rounded-2xl lg:sticky lg:top-0 lg:bottom-auto lg:z-20 lg:ms-3 lg:mb-3 lg:h-full"
       >
         {/* Top New Chat + Collapse */}
         <div className="flex items-center gap-2">

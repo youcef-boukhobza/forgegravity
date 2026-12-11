@@ -103,7 +103,7 @@ export function TerminalPanel() {
                           : "bg-[#F87171]/15 text-[#FCA5A5]"
                       }`}
                     >
-                      exit {entry.returncode}
+                      {entry.background ? `running · PID ${entry.pid}` : `exit ${entry.returncode}`}
                     </span>
                   </div>
                   {entry.stdout && (

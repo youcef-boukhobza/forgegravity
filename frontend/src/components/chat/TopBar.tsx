@@ -160,7 +160,7 @@ export function TopBar({ onOpenModelSettings }: TopBarProps) {
   };
 
   return (
-    <header className="glass-surface sticky top-0 z-30 mx-2 mt-2 flex min-h-13 items-center justify-between gap-2 px-3 py-2 !rounded-2xl sm:mx-3 sm:mt-3 sm:px-4">
+    <header className="glass-surface sticky top-0 z-30 mx-2 mt-2 flex min-h-13 shrink-0 items-center justify-between gap-2 px-3 py-2 !rounded-2xl sm:mx-3 sm:mt-3 sm:px-4">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {!sidebarOpen && (
           <GlassButton

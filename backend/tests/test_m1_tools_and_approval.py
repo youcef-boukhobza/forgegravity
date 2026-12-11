@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import os
 import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -14,7 +16,14 @@ from fastapi.testclient import TestClient
 
 from app.agent.git_snapshots import create_git_snapshot, init_git_repo
 from app.agent.loop import _estimate_tokens, _trim_context_messages, run_react_loop
-from app.agent.tools import ToolExecutionError, edit_file, read_file, run_command
+from app.agent.tools import (
+    ToolExecutionError,
+    edit_file,
+    get_tools_for_model,
+    read_file,
+    run_command,
+    stop_background_process,
+)
 from app.db import init_db
 from app.main import app
 
@@ -56,28 +65,147 @@ def test_run_command_denylist(tmp_path: Path) -> None:
         run_command(tmp_path, "git push --force origin main")
 
 
-def test_run_command_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeProcess:
-        pid = 1234
-        returncode = None
-        def communicate(self, timeout: float = 60.0) -> tuple[str, str]:
-            assert timeout == 60.0
-            raise subprocess.TimeoutExpired(cmd="sleep 120", timeout=timeout)
-        def wait(self, timeout: float = 5.0) -> int:
-            return 0
+def test_run_command_captures_output(tmp_path: Path) -> None:
+    result = run_command(tmp_path, "echo hello")
 
-    def fake_popen(*args: Any, **kwargs: Any) -> FakeProcess:
-        assert kwargs["stdin"] == subprocess.DEVNULL
-        assert kwargs["env"]
-        return FakeProcess()
+    assert result["returncode"] == 0
+    assert result["stdout"].strip() == "hello"
 
-    monkeypatch.setattr("app.agent.tools.subprocess.Popen", fake_popen)
-    monkeypatch.setattr(
-        "app.agent.tools.subprocess.run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, "", ""),
+
+class FakeProcess:
+    pid = 1234
+    returncode = None
+    stdout = io.BytesIO()
+    stderr = io.BytesIO()
+
+    def poll(self) -> None:
+        return None
+
+    def wait(self, timeout: float = 5.0) -> int:
+        if timeout == 0.25:
+            raise subprocess.TimeoutExpired(cmd="node index.js", timeout=timeout)
+        self.returncode = 0
+        return 0
+
+
+def test_run_command_timeout_returns_background_process(tmp_path: Path) -> None:
+    command = "python -m http.server 0"
+    result = run_command(tmp_path, command, timeout=0.1)
+
+    assert result["background"] is True
+    assert result["returncode"] is None
+    pid = result["pid"]
+    try:
+        os.kill(pid, 0)
+    finally:
+        stopped = stop_background_process(pid)
+    assert stopped["stopped"] is True
+    with pytest.raises(OSError):
+        os.kill(pid, 0)
+
+
+def test_run_command_known_server_starts_in_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = FakeProcess()
+    monkeypatch.setattr("app.agent.tools.subprocess.Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr("app.agent.tools._terminate_process_tree", lambda _process: None)
+
+    result = run_command(tmp_path, "node index.js")
+
+    assert result["background"] is True
+    assert result["pid"] == process.pid
+    assert "started successfully in the background" in result["message"]
+    assert stop_background_process(process.pid)["stopped"] is True
+
+
+def test_stop_background_process_rejects_unmanaged_pid() -> None:
+    with pytest.raises(ToolExecutionError, match="not started by this session"):
+        stop_background_process(2_000_000_000)
+
+
+def test_stop_background_process_is_registered_as_agent_tool() -> None:
+    mode, schemas = get_tools_for_model("qwen2.5-coder:7b", supports_native_tools=True)
+
+    assert mode == "native"
+    assert isinstance(schemas, list)
+    assert any(
+        schema["function"]["name"] == "stop_background_process"
+        for schema in schemas
     )
-    with pytest.raises(ToolExecutionError, match="timed out after 60s"):
-        run_command(tmp_path, "sleep 120")
+
+
+@pytest.mark.asyncio
+async def test_react_loop_treats_background_command_as_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[dict[str, Any]] = []
+
+    class BackgroundCommandClient:
+        calls = 0
+
+        async def chat_stream(
+            self,
+            model: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+            context_length: int = 32768,
+        ) -> AsyncIterator[dict[str, Any]]:
+            self.calls += 1
+            if self.calls == 1:
+                yield {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "run_command",
+                                    "arguments": {"cmd": "node index.js"},
+                                }
+                            }
+                        ],
+                    }
+                }
+            else:
+                yield {"message": {"content": "The server is running."}}
+
+    client = BackgroundCommandClient()
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    monkeypatch.setattr(
+        "app.agent.loop.run_command",
+        lambda *_args: {
+            "command": "node index.js",
+            "cwd": ".",
+            "returncode": None,
+            "stdout": "",
+            "stderr": "",
+            "background": True,
+            "pid": 4321,
+            "message": "Process started successfully in the background (PID: 4321).",
+        },
+    )
+
+    await run_react_loop(
+        chat_id=91,
+        user_text="start the web server",
+        project_root=tmp_path,
+        model="qwen2.5-coder:7b",
+        context_length=32768,
+        ollama_client=client,  # type: ignore[arg-type]
+        history=[],
+        emit=emit,
+    )
+
+    tool_result = next(event for event in events if event.get("type") == "tool_result")
+    terminal_event = next(event for event in events if event.get("type") == "terminal_output")
+    assert tool_result["error"] is None
+    assert '"background": true' in tool_result["result"]
+    assert terminal_event["background"] is True
+    assert terminal_event["pid"] == 4321
+    assert client.calls == 2
 
 
 class _SingleEditOllamaClient:

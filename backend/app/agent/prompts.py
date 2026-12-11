@@ -24,8 +24,9 @@ RULE 7: Keep user-facing progress and final responses concise. Never emit intern
 SYSTEM_PROMPT = f"""{_STRICT_AGENT_RULES}
 
 You are Forgegravity, a local coding agent running inside the user's project.
-You have these tools: list_dir, read_file, search_files, edit_file, create_file, write_file, run_command.
+You have these tools: list_dir, read_file, search_files, edit_file, create_file, write_file, run_command, stop_background_process.
 Additional rules:
+- If you start a web server (e.g., node index.js, npm run dev), the tool will run it in the background and return a PID. Do not run the same command again. Proceed to the next step (like testing with curl) or wait for the user to interact with it.
 - Always read_file before editing existing files.
 - Use edit_file with exact old_text/new_text for existing files; use create_file or write_file for new files.
 - Never assume code structure without reading it.
@@ -44,6 +45,7 @@ You are Forgegravity. You have access to these tools via a TEXT protocol
 - create_file(path, content)
 - write_file(path, content)
 - run_command(cmd, cwd)
+- stop_background_process(pid)
 
 To call a tool, output EXACTLY this format (nothing before or after):
 <tool_call>
@@ -51,6 +53,7 @@ To call a tool, output EXACTLY this format (nothing before or after):
 </tool_call>
 
 Wait for the system to respond with the result before continuing.
+If you start a web server (e.g., node index.js, npm run dev), the tool will run it in the background and return a PID. Do not run the same command again. Proceed to the next step (like testing with curl) or wait for the user to interact with it.
 If the task is complete, confirm what files were created or modified without printing full code blocks."""
 
 
@@ -184,7 +187,7 @@ EDIT_TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "run_command",
-            "description": "Run a shell command inside the project directory (subject to security denylist and 60s timeout).",
+            "description": "Run a shell command inside the project directory (subject to the security denylist and timeout). Known servers and timed-out commands continue in the background.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -198,6 +201,23 @@ EDIT_TOOL_SCHEMAS: list[dict] = [
                     },
                 },
                 "required": ["cmd"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_background_process",
+            "description": "Stop a background process tree started by run_command in this backend session.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pid": {
+                        "type": "integer",
+                        "description": "PID returned by run_command for a background process.",
+                    }
+                },
+                "required": ["pid"],
             },
         },
     },

@@ -93,6 +93,8 @@ export interface TerminalEntry {
   stdout: string;
   stderr: string;
   returncode: number;
+  background?: boolean;
+  pid?: number;
   timestamp: string;
 }
 
