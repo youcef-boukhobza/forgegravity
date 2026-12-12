@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
 import { AlertTriangle, Brain, CheckCircle2, Flame, Paperclip, RotateCcw, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import { ActivityTimeline } from "@/components/chat/ActivityTimeline";
+import { StreamingMarkdown } from "@/components/chat/StreamingMarkdown";
+import { ThinkingBlock } from "@/components/chat/ThinkingBlock";
 import { ToolCallCard } from "@/components/chat/ToolCallCard";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp } from "@/lib/motion";
@@ -17,6 +16,7 @@ import { useAppStore, type ChatMessageItem } from "@/store/appStore";
 interface MessageBubbleProps {
   message: ChatMessageItem;
   hideCodeBlocks?: boolean;
+  showThinking?: boolean;
   onRetry?: () => void;
   retryDisabled?: boolean;
 }
@@ -30,42 +30,12 @@ function RichContent({
   isStreaming?: boolean;
   hideCodeBlocks?: boolean;
 }) {
-  const { t } = useTranslation();
-  if (hideCodeBlocks) {
-    return (
-      <p className="text-[12px] text-[#9CA3AF]">
-        {t("chat.code_hidden_in_project")}
-      </p>
-    );
-  }
   return (
-    <div className="space-y-2 text-[14px] leading-relaxed text-[#E8EAED] [&_a]:text-[#60A5FA] [&_blockquote]:border-s-2 [&_blockquote]:border-white/20 [&_blockquote]:ps-3 [&_li]:ms-5 [&_table]:block [&_table]:overflow-x-auto [&_p]:whitespace-pre-wrap [&_p]:break-words">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
-        components={{
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-          ),
-          code: ({ className, children, ...props }) =>
-            className ? (
-              <code className={className} {...props}>{children}</code>
-            ) : (
-              <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[12.5px]" {...props}>{children}</code>
-            ),
-        }}
-      >
-        {text}
-      </ReactMarkdown>
-      {isStreaming && text && (
-        <span className="streaming-caret ms-0.5" aria-hidden="true">▍</span>
-      )}
-      {isStreaming && !text && (
-        <span className="streaming-caret" aria-hidden="true">
-          ▍
-        </span>
-      )}
-    </div>
+    <StreamingMarkdown
+      text={text}
+      isStreaming={isStreaming}
+      hideCodeBlocks={hideCodeBlocks}
+    />
   );
 }
 
@@ -83,6 +53,7 @@ function isJsonObjectOrArray(text: string): boolean {
 export function MessageBubble({
   message,
   hideCodeBlocks = false,
+  showThinking = true,
   onRetry,
   retryDisabled = false,
 }: MessageBubbleProps) {
@@ -174,6 +145,7 @@ export function MessageBubble({
     !displayAssistantContent.trim() &&
     otherToolCalls.length === 0 &&
     !hasFileActivity &&
+    !message.thinking &&
     !message.isError &&
     !message.snapshotSha
   ) {
@@ -195,6 +167,14 @@ export function MessageBubble({
               <ToolCallCard key={tc.callId} toolCall={tc} />
             ))}
           </div>
+        )}
+
+        {showThinking && message.thinking && (
+          <ThinkingBlock
+            thinking={message.thinking}
+            durationMs={message.thinkingMs}
+            isStreaming={message.isStreaming}
+          />
         )}
 
         {displayAssistantContent.trim() && (

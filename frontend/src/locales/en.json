@@ -127,6 +127,11 @@
     "change_model": "Switch Model",
     "use_tools_instead_of_printing": "Please use the file tools to create or edit files instead of printing full code here.",
     "code_hidden_in_project": "Code is hidden in project chat; check the editor for file changes.",
+    "code_lines_hidden": "{{count}} lines hidden, Show",
+    "hide_code": "Hide code",
+    "thinking": "Thinking",
+    "thought_for": "Thought for {{seconds}}s",
+    "jump_to_latest": "Jump to latest",
     "activity_count": "File activity ({{count}})",
     "retry_attachments_unavailable": "This request's file contents are no longer available to retry. Please attach them again.",
     "attached_files": "Attached files:",
@@ -302,6 +307,7 @@
     "reason_placeholder": "Tell the agent why or what to do instead...",
     "skip_btn": "Skip",
     "submit_btn": "Submit",
+    "reject_btn": "Reject",
     "shortcut_hint": "Shortcuts: 1–4 to select · Enter to submit · Esc to skip"
   },
   "ide": {
@@ -318,7 +324,8 @@
     "toggle_terminal": "Toggle Terminal",
     "status_thinking": "Thinking...",
     "status_waiting_permission": "Waiting for permission...",
-    "status_running_command": "Running command..."
+    "status_running_command": "Running command...",
+    "status_loading_model": "Loading model..."
   },
   "git": {
     "not_initialized": "Initialize Git first to enable automatic snapshots and Undo.",

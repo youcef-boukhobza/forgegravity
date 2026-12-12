@@ -11,21 +11,11 @@ const state = (): RouterState => ({
 });
 
 describe("routeEvent", () => {
-  it("routes tokens to the background chat", () => {
+  it("routes an interleaved background-chat sequence without changing the active chat", () => {
     const s = state();
-    routeEvent({ type: "token", chat_id: 8, delta: "hi" }, s);
-    expect(s.chats[8].isStreaming).toBe(true);
-  });
-
-  it("creates a toast and active system message for global errors", () => {
-    const s = state();
-    routeEvent({ type: "error", message: "Disconnected" }, s);
-    expect(s.toasts).toContain("Disconnected");
-    expect(s.chats[7].messages).toHaveLength(1);
-  });
-
-  it("routes approvals and done events to background chats", () => {
-    const s = state();
+    s.chats[7].isStreaming = true;
+    routeEvent({ type: "token", chat_id: 8, delta: "hello " }, s);
+    routeEvent({ type: "token", chat_id: 8, delta: "world" }, s);
     routeEvent({
       type: "approval_request",
       chat_id: 8,
@@ -35,7 +25,27 @@ describe("routeEvent", () => {
       args: {},
     }, s);
     routeEvent({ type: "done", chat_id: 8 }, s);
-    expect(s.chats[8].pendingApprovals).toHaveLength(1);
+
+    expect(s.activeChatId).toBe(7);
+    expect(s.chats[8].messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: "hello world",
+      isStreaming: false,
+    });
     expect(s.chats[8].isStreaming).toBe(false);
+    expect(s.chats[8].pendingApprovals).toHaveLength(1);
+    expect(s.chats[7].isStreaming).toBe(true);
+  });
+
+  it("creates a toast and active system message for global errors", () => {
+    const s = state();
+    routeEvent({ type: "error", message: "Disconnected" }, s);
+    expect(s.toasts).toContain("Disconnected");
+    expect(s.chats[7].messages).toHaveLength(1);
+    expect(s.chats[7].messages[0]).toMatchObject({
+      role: "system",
+      content: "Disconnected",
+      isError: true,
+    });
   });
 });

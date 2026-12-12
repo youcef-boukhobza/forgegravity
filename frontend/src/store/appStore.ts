@@ -108,6 +108,8 @@ export interface ChatMessageItem {
   isError?: boolean;
   snapshotSha?: string | null;
   snapshotUndone?: boolean;
+  thinking?: string;
+  thinkingMs?: number;
 }
 
 export interface ChatRuntimeState {
@@ -116,7 +118,7 @@ export interface ChatRuntimeState {
   agentStatus: AgentLiveStatus;
   agentStatusDetail: string | null;
   pendingApprovals: unknown[];
-  terminalEntries: TerminalEntry[];
+  terminalEntries: unknown[];
 }
 
 interface AppStoreState {
@@ -208,6 +210,7 @@ interface AppStoreState {
   setProjectHasGit: (hasGit: boolean) => void;
   setGitWarningVisible: (visible: boolean) => void;
   setActiveChatId: (chatId: number | null) => void;
+  setChatStates: (chatStates: Record<number, ChatRuntimeState>) => void;
   setActiveChatModel: (model: string | null) => void;
   setChats: (chats: ChatSummary[]) => void;
   setAvailableModels: (models: OllamaModel[]) => void;
@@ -238,6 +241,8 @@ interface AppStoreState {
   addSystemMessage: (text: string) => void;
   startAssistantMessage: () => void;
   appendToken: (delta: string) => void;
+  appendThinkingDelta: (delta: string) => void;
+  completeThinking: (durationMs: number) => void;
   addToolCall: (call: { callId: string; name: string; args: Record<string, unknown> }) => void;
   attachDiffApproval: (callId: string, diffApproval: DiffApprovalEntry) => void;
   resolveDiffApproval: (
@@ -376,6 +381,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       })),
     setGitWarningVisible: (gitWarningVisible) => set({ gitWarningVisible }),
     setActiveChatId: (activeChatId) => set({ activeChatId }),
+    setChatStates: (chatStates) => set({ chatStates }),
     setActiveChatModel: (activeChatModel) => set({ activeChatModel }),
     setChats: (chats) => set({ chats }),
     setAvailableModels: (availableModels) => set({ availableModels }),
@@ -506,6 +512,37 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         } else {
           next[next.length - 1] = { ...last, content: last.content + delta };
         }
+        return { messages: next };
+      }),
+
+    appendThinkingDelta: (delta) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") {
+          next.push({
+            id: `a_${Date.now()}`,
+            role: "assistant",
+            content: "",
+            thinking: delta,
+            toolCalls: [],
+            isStreaming: true,
+          });
+        } else {
+          next[next.length - 1] = {
+            ...last,
+            thinking: (last.thinking ?? "") + delta,
+          };
+        }
+        return { messages: next };
+      }),
+
+    completeThinking: (durationMs) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") return s;
+        next[next.length - 1] = { ...last, thinkingMs: durationMs };
         return { messages: next };
       }),
 

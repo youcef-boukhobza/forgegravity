@@ -65,6 +65,7 @@ export function ApprovalModal() {
   const [reason, setReason] = useState("");
   const dialogRef = useRef<HTMLDialogElement>(null);
   const reasonInputRef = useRef<HTMLInputElement>(null);
+  const openedAtRef = useRef(0);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -72,7 +73,10 @@ export function ApprovalModal() {
     if (activeCommandApproval) {
       setSelectedChoice(1);
       setReason("");
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) {
+        openedAtRef.current = Date.now();
+        dialog.showModal();
+      }
     } else if (dialog.open) {
       dialog.close();
     }
@@ -124,34 +128,6 @@ export function ApprovalModal() {
     [reason, selectedChoice, sendPayload]
   );
 
-  // Keyboard shortcuts: 1, 2, 3, 4 to pick option; Enter to submit
-  useEffect(() => {
-    if (!activeCommandApproval) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isTypingInReason = target === reasonInputRef.current;
-
-      if (!isTypingInReason && ["1", "2", "3", "4"].includes(e.key)) {
-        e.preventDefault();
-        const choice = Number(e.key) as ApprovalChoice;
-        setSelectedChoice(choice);
-        if (choice === 4) {
-          window.setTimeout(() => reasonInputRef.current?.focus(), 20);
-        }
-        return;
-      }
-
-      if (e.key === "Enter" && !e.shiftKey) {
-        if (e.isComposing || e.keyCode === 229) return;
-        e.preventDefault();
-        submitChoice(selectedChoice);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeCommandApproval, selectedChoice, submitChoice]);
-
   const options: Array<{
     num: ApprovalChoice;
     label: string;
@@ -167,6 +143,38 @@ export function ApprovalModal() {
     <dialog
       ref={dialogRef}
       aria-labelledby="run-command-approval-title"
+      onKeyDownCapture={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          sendPayload({ decision: "skip" });
+          return;
+        }
+        if (
+          e.key === "Enter" &&
+          !e.shiftKey &&
+          !e.nativeEvent.isComposing &&
+          e.keyCode !== 229 &&
+          Date.now() - openedAtRef.current < 600
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        const target = e.target as HTMLElement | null;
+        const hasInteractiveFocus = Boolean(
+          target?.closest(
+            "button, input, textarea, select, a[href], [contenteditable='true'], [role='button'], [role='radio']"
+          )
+        );
+        if (!hasInteractiveFocus && ["1", "2", "3", "4"].includes(e.key)) {
+          e.preventDefault();
+          const choice = Number(e.key) as ApprovalChoice;
+          setSelectedChoice(choice);
+          if (choice === 4) {
+            window.setTimeout(() => reasonInputRef.current?.focus(), 20);
+          }
+        }
+      }}
       onCancel={(e) => {
         e.preventDefault();
         sendPayload({ decision: "skip" });
@@ -297,10 +305,13 @@ export function ApprovalModal() {
                 variant="primary"
                 size="sm"
                 data-testid="approval-submit-btn"
+                aria-label={selectedChoice === 4 ? t("approval.reject_btn") : t("approval.submit_btn")}
                 onClick={() => submitChoice(selectedChoice)}
               >
                 <CornerDownLeft className="h-4 w-4 shrink-0" />
-                <span className="forge-btn-label whitespace-nowrap">{t("approval.submit_btn")}</span>
+                <span className="forge-btn-label whitespace-nowrap">
+                  {selectedChoice === 4 ? t("approval.reject_btn") : t("approval.submit_btn")}
+                </span>
               </GlassButton>
             </div>
           </div>

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { GitBranch, Loader2, ShieldAlert, Terminal, Zap } from "lucide-react";
+import { ArrowDown, GitBranch, ShieldAlert, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
 import { api } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { MessageBubble } from "@/components/chat/MessageBubble";
+import { AgentStatusBar } from "@/components/chat/AgentStatusBar";
 import { RunCommandModal } from "@/components/chat/RunCommandModal";
 import { TerminalPanel } from "@/components/ide/TerminalPanel";
 import { Forge } from "@/components/mascot/Forge";
@@ -14,6 +16,7 @@ import { GlassButton } from "@/components/ui/GlassButton";
 import { fadeUp, spring } from "@/lib/motion";
 import { stripRawToolJson } from "@/lib/sanitizeToolText";
 import { type AttachedFileItem, useAppStore } from "@/store/appStore";
+import { useStickToBottom } from "@/components/chat/useStickToBottom";
 
 const FENCE_BLOCK_RE = /```[\s\S]*?```/g;
 const SHOW_CODE_HINTS = [
@@ -62,7 +65,9 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     showWelcomeOverlay,
     activeToolMode,
     agentStatus,
+    agentStatusDetail,
     approvalMode,
+    showThinking,
     addUserMessage,
     addSystemMessage,
     startAssistantMessage,
@@ -72,12 +77,47 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
     setProjectHasGit,
     setActiveChatModel,
     setActiveToolMode,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      messages: s.messages,
+      isStreaming: s.isStreaming,
+      activeChatId: s.activeChatId,
+      activeChatModel: s.activeChatModel,
+      activeProject: s.activeProject,
+      selectedModel: s.selectedModel,
+      availableModels: s.availableModels,
+      smartForgeEnabled: s.smartForgeEnabled,
+      gitWarningVisible: s.gitWarningVisible,
+      pinnedFiles: s.pinnedFiles,
+      ollamaUrl: s.ollamaUrl,
+      mascotEnabled: s.mascotEnabled,
+      onboardingCompleted: s.onboardingCompleted,
+      showWelcomeOverlay: s.showWelcomeOverlay,
+      activeToolMode: s.activeToolMode,
+      agentStatus: s.agentStatus,
+      agentStatusDetail: s.agentStatusDetail,
+      approvalMode: s.approvalMode,
+      showThinking: s.showThinking,
+      addUserMessage: s.addUserMessage,
+      addSystemMessage: s.addSystemMessage,
+      startAssistantMessage: s.startAssistantMessage,
+      markFirstSessionMessageSent: s.markFirstSessionMessageSent,
+      setMascotMood: s.setMascotMood,
+      setConfig: s.setConfig,
+      setProjectHasGit: s.setProjectHasGit,
+      setActiveChatModel: s.setActiveChatModel,
+      setActiveToolMode: s.setActiveToolMode,
+    }))
+  );
+  const activeRuntime = useAppStore((s) =>
+    s.activeChatId === null ? undefined : s.chatStates[s.activeChatId]
+  );
+  const activeStatus = activeRuntime?.agentStatus ?? agentStatus;
 
   const [initializingGit, setInitializingGit] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
   const interceptedMsgIdsRef = useRef<Set<string>>(new Set());
   const cancelTimeoutRef = useRef<number | null>(null);
+  const { scrollRef, isAtBottom, jumpToLatest } = useStickToBottom(messages);
 
   useEffect(() => {
     if (isStreaming || cancelTimeoutRef.current === null) return;
@@ -109,10 +149,6 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
       setInitializingGit(false);
     }
   };
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
 
   // Intercept long printed code blocks in project mode when no file-write tools were used
   useEffect(() => {
@@ -313,7 +349,10 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
 
   return (
     <main className="relative z-10 flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col overflow-y-auto px-4 py-6">
+      <div
+        ref={scrollRef}
+        className="relative mx-auto flex w-full max-w-[820px] flex-1 flex-col overflow-y-auto px-4 py-6"
+      >
         {!isGeneralChat && activeProject && (gitWarningVisible || activeProject.hasGit === false) && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-4 py-3 text-[13px] text-[#FDE68A]">
             <div className="flex items-center gap-2.5">
@@ -394,6 +433,7 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
                   key={msg.id}
                   message={msg}
                   hideCodeBlocks={hideCodeBlocks}
+                  showThinking={showThinking}
                   onRetry={
                     msg.isError && msg.id === lastAssistantMessageId
                       ? () => void handleRetry(msg)
@@ -403,38 +443,27 @@ export function ChatView({ onOpenModelSettings: _onOpenModelSettings }: ChatView
                 />
               );
             })}
-            <div ref={bottomRef} />
           </div>
+        )}
+        {!isAtBottom && messages.length > 0 && (
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="sticky bottom-2 mx-auto mt-2 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#141926]/95 px-3 py-1.5 text-xs text-[#E8EAED] shadow-lg backdrop-blur-md"
+          >
+            <ArrowDown aria-hidden="true" className="h-3.5 w-3.5" />
+            {t("chat.jump_to_latest")}
+          </button>
         )}
       </div>
 
       <TerminalPanel />
 
-      {agentStatus !== "idle" && (
-        <div
-          role="status"
-          data-testid="agent-live-status"
-          className="mx-auto mb-1 flex w-full max-w-[820px] items-center justify-center px-4"
-        >
-          <span className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-[#141926]/90 px-3 py-1 text-[12px] text-[#E8EAED] shadow-lg backdrop-blur-md">
-            {agentStatus === "waiting_permission" ? (
-              <>
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" />
-                <span>{t("ide.status_waiting_permission")}</span>
-              </>
-            ) : agentStatus === "running_command" ? (
-              <>
-                <Terminal className="h-3.5 w-3.5 shrink-0 text-[#FF7A45]" />
-                <span>{t("ide.status_running_command")}</span>
-              </>
-            ) : (
-              <>
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#FF9E6E]" />
-                <span>{t("ide.status_thinking")}</span>
-              </>
-            )}
-          </span>
-        </div>
+      {activeStatus !== "idle" && (
+        <AgentStatusBar
+          status={activeStatus}
+          detail={activeRuntime?.agentStatusDetail ?? agentStatusDetail}
+        />
       )}
 
       <ChatInput

@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { api, type BackendMessage, type ChatSummary } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { FileExplorer } from "@/components/ide/FileExplorer";
+import { ChatActivityIndicator } from "@/components/chat/ChatActivityIndicator";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
 import { useAppStore, type ChatMessageItem, type ToolCallEntry } from "@/store/appStore";
@@ -77,6 +78,8 @@ export function hydrateMessages(rows: BackendMessage[]): ChatMessageItem[] {
         toolCalls: parsedTools,
         isStreaming: false,
         snapshotSha: row.snapshot_sha ?? null,
+        ...(row.thinking ? { thinking: row.thinking } : {}),
+        ...(row.thinking_ms != null ? { thinkingMs: row.thinking_ms } : {}),
       });
     } else if (row.role === "tool") {
       const last = items[items.length - 1];
@@ -132,9 +135,12 @@ export function ChatSidebar() {
     setActiveChatId,
     setActiveChatModel,
     setMessages,
+    setIsStreaming,
+    setAgentStatus,
     setPinnedFiles,
     clearMessages,
   } = useAppStore();
+  const chatStates = useAppStore((s) => s.chatStates);
 
   const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
   const [searchQuery, setSearchQuery] = useState("");
@@ -228,9 +234,19 @@ export function ChatSidebar() {
         api.getChatMessages(chat.id),
         api.listChatFiles(chat.id).catch(() => []),
       ]);
+      const runtime = useAppStore.getState().chatStates[chat.id];
+      const hydrated = hydrateMessages(rows);
+      const liveAssistant = runtime?.messages.at(-1);
+      if (runtime?.isStreaming && liveAssistant?.role === "assistant") {
+        const existingIndex = hydrated.findIndex((message) => message.id === liveAssistant.id);
+        if (existingIndex < 0) hydrated.push(liveAssistant);
+        else hydrated[existingIndex] = liveAssistant;
+      }
       setActiveChatId(chat.id);
       setActiveChatModel(chat.model);
-      setMessages(hydrateMessages(rows));
+      setMessages(hydrated);
+      setIsStreaming(runtime?.isStreaming ?? false);
+      setAgentStatus(runtime?.agentStatus ?? "idle", runtime?.agentStatusDetail);
       setPinnedFiles(files.filter((f) => f.pinned).map((f) => f.path));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errors.generic"));
@@ -469,6 +485,10 @@ export function ChatSidebar() {
                               className={`h-3.5 w-3.5 shrink-0 ${
                                 isActive ? "text-[#FF7A45]" : "text-[#9CA3AF]"
                               }`}
+                            />
+                            <ChatActivityIndicator
+                              isRunning={chatStates[chat.id]?.isStreaming ?? false}
+                              pendingApprovals={chatStates[chat.id]?.pendingApprovals.length ?? 0}
                             />
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-[12.5px] font-medium text-[#E8EAED]">

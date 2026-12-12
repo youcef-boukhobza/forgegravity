@@ -108,6 +108,8 @@ export interface BackendMessage {
   tool_calls_json: string | null;
   tool_call_id: string | null;
   snapshot_sha?: string | null;
+  thinking?: string | null;
+  thinking_ms?: number | null;
   created_at: string;
 }
 
