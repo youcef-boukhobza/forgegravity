@@ -25,6 +25,7 @@ const createState = (): RouterState => ({
 describe("dispatchWsEvent", () => {
   it("routes background tokens and approvals, global errors, and done before active-chat filtering", () => {
     const state = createState();
+    state.chats[7].isStreaming = true;
     const routed = vi.fn(routeEvent);
     const events: WsIncomingEvent[] = [
       { type: "token", chat_id: 8, delta: "a" },
@@ -57,6 +58,7 @@ describe("dispatchWsEvent", () => {
     });
     expect(state.chats[8].pendingApprovals).toHaveLength(1);
     expect(state.chats[8].isStreaming).toBe(false);
+    expect(state.chats[7].isStreaming).toBe(true);
     expect(state.toasts).toContain("offline");
     expect(state.chats[7].messages.at(-1)).toMatchObject({
       role: "system",
