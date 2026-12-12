@@ -88,20 +88,12 @@ class FakeProcess:
         return 0
 
 
-def test_run_command_timeout_returns_background_process(tmp_path: Path) -> None:
+def test_run_command_timeout_terminates_process(tmp_path: Path) -> None:
     command = "python -m http.server 0"
     result = run_command(tmp_path, command, timeout=0.1)
 
-    assert result["background"] is True
-    assert result["returncode"] is None
-    pid = result["pid"]
-    try:
-        os.kill(pid, 0)
-    finally:
-        stopped = stop_background_process(pid)
-    assert stopped["stopped"] is True
-    with pytest.raises(OSError):
-        os.kill(pid, 0)
+    assert result["timed_out"] is True
+    assert "timed out" in result["message"]
 
 
 def test_run_command_known_server_starts_in_background(
@@ -576,7 +568,7 @@ def test_undo_restores_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         edit_file(proj, "config.py", "PORT = 8000", "PORT = 9999")
         assert "PORT = 9999" in target.read_text(encoding="utf-8")
 
-        undo_res = client.post(f"/api/chats/{chat_id}/undo", json={"sha": snap_sha})
+        undo_res = client.post(f"/api/chats/{chat_id}/undo", json={"sha": snap_sha, "confirm_dirty": True})
         assert undo_res.status_code == 200
         assert undo_res.json()["ok"] is True
         assert target.read_text(encoding="utf-8") == "PORT = 8000\n"

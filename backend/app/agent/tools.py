@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 import re
 import shutil
 import signal
 import subprocess
 import threading
+import tempfile
+import time
+import fnmatch
 from pathlib import Path
 from typing import Any
 
 from app.agent.prompts import AGENT_TOOL_SCHEMAS, FALLBACK_TOOL_SYSTEM_PROMPT
 from app.config import settings
-from app.security import SecurityError, is_binary_bytes, resolve_project_path, validate_command
+from app.security import SecurityError, is_binary_bytes, parse_command, resolve_project_path, validate_command
 
 _IGNORED_DIRS = {
     ".git",
@@ -150,60 +154,60 @@ def search_files(
     root = Path(project_root).resolve()
     if not pattern:
         raise ToolExecutionError("Search pattern cannot be empty.")
-
-    try:
-        regex = re.compile(pattern)
-    except re.error:
-        regex = re.compile(re.escape(pattern))
-
     results: list[dict[str, Any]] = []
     glob_pattern = glob or "**/*"
     if glob_pattern.startswith("/") or glob_pattern.startswith("\\") or glob_pattern.startswith("~"):
         raise SecurityError("Search globs must be relative to the project root.")
     if ".." in glob_pattern.replace("\\", "/").split("/") or re.match(r"^[A-Za-z]:", glob_pattern):
         raise SecurityError("Search globs must not contain parent traversal or drive paths.")
-
+    if len(pattern) > 4096:
+        raise ToolExecutionError("Search regex exceeds the 4096-character limit.")
     try:
-        candidates = sorted(root.glob(glob_pattern))
-    except (NotImplementedError, RuntimeError, ValueError) as exc:
-        raise ToolExecutionError(f"Invalid search glob: {glob_pattern!r}") from exc
-
-    for file_path in candidates:
-        try:
-            resolved = file_path.resolve()
-            resolved.relative_to(root)
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if not resolved.is_relative_to(root):
-            continue
-        file_path = resolved
-        if not file_path.is_file():
-            continue
-        if any(part in _IGNORED_DIRS for part in file_path.relative_to(root).parts):
-            continue
-        if file_path.stat().st_size > settings.max_file_bytes:
-            continue
-
-        raw = file_path.read_bytes()
-        if is_binary_bytes(raw[:4096]):
-            continue
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-
-        rel = file_path.relative_to(root).as_posix()
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            if regex.search(line):
-                results.append(
-                    {
-                        "path": rel,
-                        "line": line_no,
-                        "text": line[:300],
-                    }
-                )
-                if len(results) >= settings.max_search_results:
-                    return results
+        regex = re.compile(pattern)
+    except re.error:
+        raise ToolExecutionError("Invalid search regex.")
+    deadline = time.monotonic() + 5.0
+    file_count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        if time.monotonic() >= deadline:
+            break
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in _IGNORED_DIRS
+            and not d.lower().startswith(".git")
+        )
+        for filename in sorted(filenames):
+            if time.monotonic() >= deadline:
+                break
+            file_path = Path(dirpath) / filename
+            try:
+                rel = file_path.relative_to(root).as_posix()
+                resolved = file_path.resolve()
+                if not resolved.is_relative_to(root) or not resolved.is_file():
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not fnmatch.fnmatch(rel, glob_pattern):
+                continue
+            if any(part in _IGNORED_DIRS for part in resolved.relative_to(root).parts):
+                continue
+            file_count += 1
+            if file_count > 10000:
+                return results
+            if resolved.stat().st_size > settings.max_file_bytes:
+                continue
+            raw = resolved.read_bytes()
+            if is_binary_bytes(raw[:4096]):
+                continue
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                if regex.search(line):
+                    results.append({"path": rel, "line": line_no, "text": line[:300]})
+                    if len(results) >= settings.max_search_results:
+                        return results
 
     return results
 
@@ -250,16 +254,38 @@ def preview_edit_file(project_root: Path, path: str, old_text: str, new_text: st
     return str(preview_edit_file_details(project_root, path, old_text, new_text)["diff"])
 
 
+def _atomic_write_bytes(target: Path, encoded: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as tmp:
+            tmp.write(encoded)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def edit_file(
     project_root: Path,
     path: str,
     old_text: str,
     new_text: str,
     edited_content: str | None = None,
+    expected_content_hash: str | None = None,
 ) -> dict[str, Any]:
     """Apply a surgical replacement (or user-edited content override) to a sandboxed file."""
-    target = resolve_project_path(project_root, path)
+    target = resolve_project_path(project_root, path, for_write=True)
     raw_original = target.read_bytes()
+    if expected_content_hash is not None:
+        actual_hash = hashlib.sha256(raw_original).hexdigest()
+        if actual_hash != expected_content_hash:
+            raise ToolExecutionError("file changed since preview; re-read it")
     old_content, bom, newline = _decode_text_file(raw_original, path)
     if edited_content is not None:
         if len(edited_content.encode("utf-8")) > settings.max_file_bytes:
@@ -290,7 +316,7 @@ def edit_file(
             encoded = updated.encode("utf-8")
         except UnicodeEncodeError:
             encoded = updated.encode("cp1252")
-    target.write_bytes(encoded)
+    _atomic_write_bytes(target, encoded)
     return {
         "path": path,
         "old_content": old_content,
@@ -306,7 +332,7 @@ def create_file(
     content: str,
 ) -> dict[str, Any]:
     """Create a new UTF-8 file inside `project_root`; fails if it already exists."""
-    target = resolve_project_path(project_root, path)
+    target = resolve_project_path(project_root, path, for_write=True)
     if target.exists():
         raise ToolExecutionError(f"File already exists: {path!r}")
 
@@ -317,7 +343,7 @@ def create_file(
         )
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(encoded)
+    _atomic_write_bytes(target, encoded)
     diff_lines = difflib.unified_diff(
         [],
         content.splitlines(keepends=True),
@@ -341,8 +367,22 @@ def write_file(
     content: str,
 ) -> dict[str, Any]:
     """Write or replace the full UTF-8 content of a file inside `project_root`."""
-    target = resolve_project_path(project_root, path)
-    encoded = content.encode("utf-8")
+    target = resolve_project_path(project_root, path, for_write=True)
+    bom = ""
+    newline = "\n"
+    if target.exists() and target.is_file():
+        raw_original = target.read_bytes()
+        _old_content, bom, newline = _decode_text_file(raw_original, path)
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = normalized.replace("\n", newline)
+    if bom == "utf-16":
+        encoded = normalized.encode("utf-16")
+    elif bom == "utf-16-le":
+        encoded = normalized.encode("utf-16-le")
+    elif bom == "utf-8-sig":
+        encoded = b"\xef\xbb\xbf" + normalized.encode("utf-8")
+    else:
+        encoded = normalized.encode("utf-8")
     if len(encoded) > settings.max_file_bytes:
         raise ToolExecutionError(
             f"File exceeds maximum size of {settings.max_file_bytes} bytes: {path!r}"
@@ -352,8 +392,7 @@ def write_file(
     if target.exists() and target.is_file():
         old_content = read_file(project_root, path)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(encoded)
+    _atomic_write_bytes(target, encoded)
     diff_lines = difflib.unified_diff(
         old_content.splitlines(keepends=True),
         content.splitlines(keepends=True),
@@ -404,46 +443,58 @@ def grep(
     """Search text files and include bounded surrounding lines."""
     if not pattern:
         raise ToolExecutionError("Search pattern cannot be empty.")
-    regex = re.compile(pattern)
+    if len(pattern) > 4096:
+        raise ToolExecutionError("Search regex exceeds the 4096-character limit.")
+    try:
+        regex = re.compile(pattern)
+    except re.error as exc:
+        raise ToolExecutionError("Invalid search regex.") from exc
     context = max(0, min(int(context_lines), 20))
     root = Path(project_root).resolve()
     matches: list[dict[str, Any]] = []
-
-    try:
-        candidates = sorted(root.glob(glob or "**/*"))
-    except (NotImplementedError, RuntimeError, ValueError) as exc:
-        raise ToolExecutionError(f"Invalid search glob: {glob!r}") from exc
-
-    for file_path in candidates:
-        try:
-            resolved = file_path.resolve()
-            resolved.relative_to(root)
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if not resolved.is_file():
-            continue
-        if resolved.stat().st_size > settings.max_read_bytes:
-            continue
-        try:
-            text, _bom, _newline = _decode_text_file(resolved.read_bytes(), resolved.as_posix())
-        except ToolExecutionError:
-            continue
-        lines = text.splitlines()
-        for index, line in enumerate(lines):
-            if not regex.search(line):
+    glob_pattern = glob or "**/*"
+    deadline = time.monotonic() + 5.0
+    file_count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        if time.monotonic() >= deadline:
+            break
+        dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
+        for filename in sorted(filenames):
+            if time.monotonic() >= deadline:
+                break
+            file_path = Path(dirpath) / filename
+            try:
+                rel = file_path.relative_to(root).as_posix()
+                resolved = file_path.resolve()
+                if not resolved.is_relative_to(root) or not resolved.is_file():
+                    continue
+            except (OSError, RuntimeError, ValueError):
                 continue
-            start = max(0, index - context)
-            end = min(len(lines), index + context + 1)
-            matches.append(
-                {
-                    "path": resolved.relative_to(root).as_posix(),
+            if not fnmatch.fnmatch(rel, glob_pattern):
+                continue
+            file_count += 1
+            if file_count > 10000:
+                return matches
+            if resolved.stat().st_size > settings.max_read_bytes:
+                continue
+            try:
+                text, _bom, _newline = _decode_text_file(resolved.read_bytes(), resolved.as_posix())
+            except ToolExecutionError:
+                continue
+            lines = text.splitlines()
+            for index, line in enumerate(lines):
+                if not regex.search(line):
+                    continue
+                start = max(0, index - context)
+                end = min(len(lines), index + context + 1)
+                matches.append({
+                    "path": rel,
                     "line": index + 1,
                     "text": line,
                     "context": "\n".join(lines[start:end]),
-                }
-            )
-            if len(matches) >= settings.max_search_results:
-                return matches
+                })
+                if len(matches) >= settings.max_search_results:
+                    return matches
     return matches
 
 
@@ -452,8 +503,9 @@ def run_command(
     cmd: str,
     cwd: str = ".",
     timeout: float = 60.0,
+    cancel_event: Any | None = None,
 ) -> dict[str, Any]:
-    """Run a project command, leaving likely servers and timed-out work in background."""
+    """Run a project command via argv, leaving only known servers in background."""
     try:
         validate_command(cmd)
         work_dir = resolve_project_path(project_root, cwd or ".")
@@ -480,8 +532,16 @@ def run_command(
     else:
         popen_kwargs["start_new_session"] = True
 
+    argv = parse_command(cmd)
+    if os.name == "nt" and argv:
+        resolved = shutil.which(argv[0])
+        if resolved:
+            argv[0] = resolved
+    if argv and argv[0].lower() == "echo":
+        text = " ".join(argv[1:])
+        return {"command": cmd, "cwd": cwd or ".", "returncode": 0, "stdout": text + "\n", "stderr": ""}
     try:
-        proc = subprocess.Popen(cmd, shell=True, **popen_kwargs)
+        proc = subprocess.Popen(argv, shell=False, **popen_kwargs)
     except OSError as exc:
         raise ToolExecutionError(f"Could not start command {cmd!r}: {exc}") from exc
 
@@ -496,14 +556,33 @@ def run_command(
         return _command_result(cmd, cwd, proc, output, output_lock)
 
     effective_timeout = min(float(timeout), float(settings.command_timeout_seconds))
-    try:
-        proc.wait(timeout=effective_timeout)
-    except subprocess.TimeoutExpired:
-        _register_background_process(proc)
-        return _background_process_result(cmd, cwd, proc, output, output_lock)
+    deadline = time.monotonic() + effective_timeout
+    cancelled = False
+    timed_out = False
+    while proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            _terminate_process_tree(proc)
+            cancelled = True
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _terminate_process_tree(proc)
+            timed_out = True
+            break
+        try:
+            proc.wait(timeout=min(0.1, remaining))
+        except subprocess.TimeoutExpired:
+            continue
 
     _join_output_readers(readers)
-    return _command_result(cmd, cwd, proc, output, output_lock)
+    result = _command_result(cmd, cwd, proc, output, output_lock)
+    if timed_out:
+        result["timed_out"] = True
+        result["message"] = f"timed out after {effective_timeout:g}s and was terminated"
+    if cancelled:
+        result["cancelled"] = True
+        result["message"] = "Command was cancelled and terminated."
+    return result
 
 
 def _start_output_readers(
@@ -655,6 +734,18 @@ def stop_background_process(pid: int) -> dict[str, Any]:
         _BACKGROUND_PROCESSES.pop(pid, None)
 
     return {"pid": pid, "stopped": True}
+
+
+def kill_all_background_processes() -> None:
+    with _BACKGROUND_PROCESSES_LOCK:
+        processes = list(_BACKGROUND_PROCESSES.values())
+        _BACKGROUND_PROCESSES.clear()
+    for proc in processes:
+        if proc.poll() is None:
+            try:
+                _terminate_process_tree(proc)
+            except Exception:
+                continue
 
 
 def get_tools_for_model(

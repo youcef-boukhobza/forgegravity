@@ -49,8 +49,14 @@ Open `http://localhost:5173`.
 
 ## Milestones
 
-- **M0 (Current):** Backend skeleton, SQLite persistence, sandboxed read-only tools (`list_dir`, `read_file`, `search_files`), manual ReAct loop, Glassmorphism + Molten design system, Onboarding screens 1–2, Forge mascot (idle, wave, thinking + Welcome overlay → peek), and streaming Chat UI.
-- **M1 (Next):** `edit_file` + `run_command`, approval flow, diff viewer, git snapshots + Undo, full Forge mascot states.
-- **M2:** Sidebar chats + SQLite history, project switcher + onboarding screen 3, Settings modal, Command palette (`Ctrl+K`).
-- **M3:** Optional sounds, context warning + compaction, Tauri 2 desktop packaging.
+- **M0-M3:** Backend/SQLite foundation, tool calling, approval flow, chat history, project switching, settings and command palette.
+- **Security pass:** Sandboxed writes, `.git` protection, atomic file writes, bounded search, secure Git snapshots and explicit-confirmation Undo.
+- **Reliability pass:** Ollama stream timeouts, cancellable commands, tool argument validation, per-chat WebSocket routing and reconnect handling.
+- **Premium UI:** Framer Motion transitions, reasoning display, per-chat state, responsive RTL-safe layouts and accessibility improvements.
+
+## Approval modes
+
+- **Ask:** Every `create_file`, `edit_file`, `write_file`, and `run_command` call requires approval.
+- **Auto:** Smart approval applies; tainted turns require approval for write/command tools, and sensitive files/commands require review.
+- **YOLO:** Writes and commands execute without approval, except the project `.git` write guard always remains enforced.
 # forgegravity

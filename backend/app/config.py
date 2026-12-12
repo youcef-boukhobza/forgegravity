@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     max_pinned_file_bytes: int = 50 * 1024  # 50 KB per @mentioned / pinned file
     max_search_results: int = 50
     command_timeout_seconds: int = 60
+    ollama_first_token_timeout_seconds: int = 180
+    ollama_idle_timeout_seconds: int = 60
+    approval_timeout_seconds: int = 900
 
     @property
     def data_dir(self) -> Path:

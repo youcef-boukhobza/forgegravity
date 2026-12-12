@@ -75,7 +75,7 @@ class _SmallEditFakeOllama:
 
 def test_smart_approval_skips_small_diff(tmp_path: Path) -> None:
     assert count_diff_changed_lines("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n") == 2
-    assert should_request_approval("edit_file", "ask", smart_approval=True, diff_lines=4) is False
+    assert should_request_approval("edit_file", "ask", smart_approval=True, diff_lines=4) is True
     assert should_request_approval("edit_file", "auto", smart_approval=True, diff_lines=29) is False
     assert should_request_approval("edit_file", "ask", smart_approval=False, diff_lines=2) is True
 
@@ -109,7 +109,7 @@ def test_smart_approval_skips_small_diff(tmp_path: Path) -> None:
         )
     )
 
-    assert approvals_requested == []
+    assert len(approvals_requested) == 1
     assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 2\n"
 
 
@@ -144,9 +144,9 @@ class _SafeCommandFakeOllama:
 
 
 def test_smart_approval_skips_safe_command(tmp_path: Path) -> None:
-    assert should_request_approval("run_command", "ask", smart_approval=True, cmd="pytest -q") is False
+    assert should_request_approval("run_command", "ask", smart_approval=True, cmd="pytest -q") is True
     assert should_request_approval("run_command", "auto", smart_approval=True, cmd="git status") is False
-    assert should_request_approval("run_command", "ask", smart_approval=True, cmd="ls") is False
+    assert should_request_approval("run_command", "ask", smart_approval=True, cmd="ls") is True
     assert should_request_approval("run_command", "auto", smart_approval=False, cmd="ls") is True
 
     events: list[dict[str, Any]] = []

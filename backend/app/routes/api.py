@@ -14,7 +14,7 @@ from sqlmodel import Session, delete, select
 
 from datetime import timedelta
 
-from app.agent.git_snapshots import has_git_repo, init_git_repo, undo_git_snapshot
+from app.agent.git_snapshots import delete_chat_snapshot_refs, has_git_repo, init_git_repo, undo_git_snapshot
 from app.agent.loop import smart_route_with_mode
 from app.agent.tools import ToolExecutionError, list_project_files
 from app.db import get_session, get_setting, set_setting
@@ -112,7 +112,7 @@ class SmartRouteRequest(BaseModel):
 
 class UndoSnapshotRequest(BaseModel):
     sha: str
-    confirm_dirty: bool = True
+    confirm_dirty: bool = False
 
 
 def _get_or_detect_hardware(session: Session, refresh: bool = False) -> HardwareProfile:
@@ -586,6 +586,10 @@ def delete_chat(chat_id: int, session: Session = Depends(get_session)) -> dict[s
     chat = session.get(Chat, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found.")
+    if chat.project_id is not None:
+        project = session.get(Project, chat.project_id)
+        if project is not None:
+            delete_chat_snapshot_refs(project.path, chat_id)
     session.exec(delete(Message).where(Message.chat_id == chat_id))
     session.exec(delete(ChatFile).where(ChatFile.chat_id == chat_id))
     session.delete(chat)
@@ -600,6 +604,12 @@ def bulk_delete_chats(
 ) -> dict[str, Any]:
     if not payload.chat_ids:
         return {"ok": True, "deleted_count": 0}
+    chats = session.exec(select(Chat).where(Chat.id.in_(payload.chat_ids))).all()
+    for chat in chats:
+        if chat.project_id is not None:
+            project = session.get(Project, chat.project_id)
+            if project is not None:
+                delete_chat_snapshot_refs(project.path, int(chat.id))
     session.exec(delete(Message).where(Message.chat_id.in_(payload.chat_ids)))
     session.exec(delete(ChatFile).where(ChatFile.chat_id.in_(payload.chat_ids)))
     result = session.exec(delete(Chat).where(Chat.id.in_(payload.chat_ids)))

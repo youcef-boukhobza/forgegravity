@@ -2,6 +2,11 @@ export type WsIncomingEvent =
   | { type: "pong"; echo?: unknown }
   | { type: "echo"; payload?: unknown }
   | { type: "token"; chat_id: number; delta: string }
+  | { type: "terminal_chunk"; chat_id: number; call_id: string; stream: "stdout" | "stderr"; data: string }
+  | { type: "thinking_delta"; chat_id: number; delta: string }
+  | { type: "thinking_done"; chat_id: number; duration_ms: number }
+  | { type: "approval_expired"; chat_id: number; request_id: string }
+  | { type: "iteration_limit"; chat_id: number; message?: string }
   | {
       type: "tool_call";
       chat_id?: number;
@@ -32,7 +37,7 @@ export type WsIncomingEvent =
   | {
       type: "agent_status";
       chat_id: number;
-      status: "idle" | "thinking" | "waiting_permission" | "running_command";
+      status: "idle" | "thinking" | "waiting_permission" | "running_command" | "loading_model";
       detail?: string;
     }
   | {
@@ -46,8 +51,8 @@ export type WsIncomingEvent =
       background?: boolean;
       pid?: number;
     }
-  | { type: "error"; message: string }
-  | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" | "general" }
+  | { type: "error"; chat_id?: number; message: string; code?: string }
+  | { type: "done"; chat_id: number; snapshot_sha?: string | null; tool_mode?: "native" | "text_based" | "general"; cancelled?: boolean }
   | {
       type: "chat_meta";
       chat_id: number;
@@ -56,6 +61,7 @@ export type WsIncomingEvent =
       has_git?: boolean;
       general_chat?: boolean;
       tool_mode?: "native" | "text_based" | "general";
+      client_request_id?: string;
     }
   | { type: "project_switched"; project_id: number | null };
 
@@ -105,7 +111,6 @@ export class ForgeWebSocket {
     if (token) params.set("token", token);
     const wsUrl = `${protocol}//${window.location.host}/ws${params.size ? `?${params.toString()}` : ""}`;
     const socket = new WebSocket(wsUrl);
-    this.ws = socket;
     this.ws = socket;
 
     socket.onopen = () => {

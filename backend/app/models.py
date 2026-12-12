@@ -45,6 +45,8 @@ class Message(SQLModel, table=True):
     tool_calls_json: Optional[str] = None
     tool_call_id: Optional[str] = None
     snapshot_sha: Optional[str] = None
+    thinking: Optional[str] = None
+    thinking_ms: Optional[int] = None
     tool_mode: Optional[str] = "native"  # native | text_based
     created_at: datetime = Field(default_factory=utc_now)
 

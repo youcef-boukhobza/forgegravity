@@ -15,6 +15,7 @@ class SecurityError(ValueError):
 SESSION_TOKEN = secrets.token_urlsafe(32)
 
 _METACHAR_RE = re.compile(r"[;&|><`]|\$\(|\r|\n")
+_SHELL_EXPANSION_RE = re.compile(r"%[^%\r\n]+%|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}\r\n]+\}")
 
 _DENYLIST_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(sudo|runas)\b", re.I), "Privilege escalation is blocked."),
@@ -42,9 +43,8 @@ _DENYLIST_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
      "World-writable recursive permissions are blocked."),
     (re.compile(r"\bgit\b.*(?:--output(?:=|\b)|(?:^|\s)-c(?:\s|=)|--ext-diff\b|--exec-path(?:=|\b)|--config-env(?:=|\b))", re.I),
      "Git external/config/output flags are blocked."),
-    (re.compile(r"\b(?:Get-Content|type)\b", re.I), "Direct file reading commands are restricted."),
+    (re.compile(r"\b(?:Get-Content)\b", re.I), "Direct file reading commands are restricted."),
     (re.compile(r"\b(?:Remove-Item|del|erase)\b", re.I), "File deletion commands require approval and explicit tooling."),
-    (re.compile(r"\bnpm\s+run\b", re.I), "npm scripts require approval and taint checks."),
 )
 
 
@@ -60,7 +60,7 @@ def _is_explicit_absolute(raw_path: str) -> bool:
     return False
 
 
-def resolve_project_path(project_root: str | Path, target: str = ".") -> Path:
+def resolve_project_path(project_root: str | Path, target: str = ".", *, for_write: bool = False) -> Path:
     """Resolve `target` strictly inside `project_root`.
 
     Rejects explicit absolute paths and path traversal (`..`) escaping the root.
@@ -73,6 +73,8 @@ def resolve_project_path(project_root: str | Path, target: str = ".") -> Path:
     if cleaned == "~" or cleaned.startswith("~/") or cleaned.startswith("~\\"):
         raise SecurityError(f"Home-directory paths are not allowed: {target!r}")
     normalized_parts = cleaned.replace("\\", "/").split("/")
+    if for_write and any(part.lower() == ".git" for part in normalized_parts):
+        raise SecurityError(".git paths are blocked.")
     if ".." in normalized_parts:
         raise SecurityError(f"Parent-directory traversal is not allowed: {target!r}")
     if re.match(r"^[A-Za-z]:", cleaned):
@@ -104,6 +106,8 @@ def validate_command(cmd: str) -> None:
     for arg in args[1:]:
         if arg.startswith("-"):
             continue
+        if _SHELL_EXPANSION_RE.search(arg):
+            raise SecurityError(f"Environment-variable expansion is not allowed in arguments: {arg!r}")
         if _is_explicit_absolute(arg) or arg == "~" or arg.startswith("~/" ) or arg.startswith("~\\"):
             raise SecurityError(f"Command path must stay inside the project: {arg!r}")
         if ".." in arg.replace("\\", "/").split("/"):
@@ -133,7 +137,6 @@ _SAFE_COMMANDS: dict[str, frozenset[str]] = {
     "cat": frozenset(),
     "head": frozenset(),
     "tail": frozenset(),
-    "type": frozenset(),
     "echo": frozenset(),
 }
 
@@ -174,7 +177,7 @@ def is_safe_command(cmd: str) -> bool:
         if forbidden & _GIT_FORBIDDEN_FLAGS:
             return False
         return True
-    if program in ("cat", "head", "tail", "type"):
+    if program in ("cat", "head", "tail"):
         return len(args) == 2
     if program == "echo":
         return len(args) >= 1

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from app.agent.git_snapshots import create_git_snapshot, has_git_repo
-from app.agent.prompts import GENERAL_CHAT_SYSTEM_PROMPT, SYSTEM_PROMPT
+from app.agent.prompts import AGENT_TOOL_SCHEMAS, GENERAL_CHAT_SYSTEM_PROMPT, SYSTEM_PROMPT
 from app.agent.tools import (
     ToolExecutionError,
     create_file,
@@ -157,24 +159,8 @@ _KNOWN_TOOL_NAMES = {
     "create_file",
     "write_file",
     "run_command",
+    "stop_background_process",
 }
-
-_SAFE_COMMAND_PREFIXES = (
-    "ls",
-    "dir",
-    "pwd",
-    "pytest",
-    "python -m pytest",
-    "git status",
-    "git diff",
-    "git log",
-    "cat",
-    "head",
-    "tail",
-    "npm test",
-    "npm run build",
-    "echo",
-)
 
 _DANGEROUS_COMMAND_PATTERNS = (
     re.compile(r"(^|\s|[;&|])(rm|del|rmdir|remove-item)\b", re.IGNORECASE),
@@ -225,6 +211,20 @@ def is_dangerous_command(cmd: str) -> bool:
     return any(p.search(normalized) for p in _DANGEROUS_COMMAND_PATTERNS)
 
 
+def validate_tool_arguments(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    for schema in AGENT_TOOL_SCHEMAS:
+        function = schema.get("function") if isinstance(schema, dict) else None
+        if not isinstance(function, dict) or function.get("name") != tool_name:
+            continue
+        required = function.get("parameters", {}).get("required", [])
+        for key in required:
+            if key not in arguments or arguments[key] is None:
+                return f"Missing required argument '{key}' for {tool_name}"
+    if tool_name not in {s.get("function", {}).get("name") for s in AGENT_TOOL_SCHEMAS}:
+        return f"Unknown tool '{tool_name}'"
+    return None
+
+
 
 
 def should_request_approval(
@@ -240,29 +240,27 @@ def should_request_approval(
     """Decide whether a tool invocation should pause for user confirmation."""
     mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "auto"
     lower_path = path.lower().replace("\\", "/")
+    parts = lower_path.strip("/").split("/")
+    conftest = any(part == "conftest.py" for part in parts)
     sensitive = (
-        lower_path.endswith(
-            (
-                "package.json",
-                "pyproject.toml",
-                "setup.py",
-                "setup.cfg",
-                "conftest.py",
-                "makefile",
-                "tox.ini",
-                "noxfile.py",
-            )
-        )
-        or lower_path.endswith((".sh", ".ps1", ".bat"))
-        or lower_path.startswith(".github/workflows/")
-        or "/.husky/" in f"/{lower_path}"
-        or "/hooks/" in f"/{lower_path}"
+        ".git" in parts
+        or lower_path.endswith("/.env") or lower_path == ".env" or ".env." in lower_path
+        or conftest
+        or lower_path.rsplit("/", 1)[-1] in {
+            "pytest.ini", "tox.ini", "setup.py", "setup.cfg", "pyproject.toml",
+            "package.json", "makefile", ".vscode/tasks.json",
+        }
+        or lower_path.endswith((".sh", ".ps1", ".bat", ".cmd"))
+        or lower_path.startswith(".github/") or "/.github/" in f"/{lower_path}"
+        or lower_path.startswith(".husky/") or "/.husky/" in f"/{lower_path}"
     )
 
+    if mode == "ask" and tool_name in ("create_file", "edit_file", "write_file", "run_command"):
+        return True
     if sensitive:
-        return True
+        return mode != "yolo"
     if tainted and tool_name in ("run_command", "edit_file", "create_file", "write_file"):
-        return True
+        return mode == "auto"
     if mode == "yolo":
         return False
 
@@ -275,6 +273,8 @@ def should_request_approval(
         return mode == "ask"
 
     if tool_name == "run_command":
+        if re.match(r"^\s*npm(?:\.cmd)?\s+run\b", cmd or "", re.I):
+            return True
         if smart_approval:
             if is_dangerous_command(cmd):
                 return True
@@ -745,6 +745,17 @@ async def run_react_loop(
     did_nudge_code = False
     last_tool_signature: str | None = None
     executed_write_signatures: set[str] = set()
+    tainted = bool(attachments)
+    invalid_parse_retries = 0
+    prompt_injection_phrases = (
+        "ignore previous instructions",
+        "disregard all prior",
+        "act as a system",
+        "send secrets",
+        "exfiltrate",
+        "bypass approval",
+        "تجاهل التعليمات السابقة",
+    )
     turn_snapshot_sha: str | None = None
     git_warning_sent = False
     mode = approval_mode if approval_mode in ("ask", "auto", "yolo") else "ask"
@@ -788,9 +799,24 @@ async def run_react_loop(
             messages.append(tool_msg)
         _persist_generated(tool_msg)
 
-    for _iteration in range(settings.max_agent_iterations):
+    for _iteration in range(settings.max_agent_iterations + 1):
         if cancel_event and cancel_event.is_set():
             break
+
+        is_summary_call = _iteration == settings.max_agent_iterations
+        if is_summary_call:
+            await emit({
+                "type": "iteration_limit",
+                "chat_id": chat_id,
+                "message": "Tool iteration limit reached; requesting a final summary.",
+            })
+            messages.append({
+                "role": "user",
+                "content": (
+                    "The tool iteration limit has been reached. Do not call tools. "
+                    "Summarize what was completed and what remains."
+                ),
+            })
 
         await emit({"type": "mascot_state", "state": "thinking"})
         await emit({"type": "agent_status", "chat_id": chat_id, "status": "thinking"})
@@ -799,15 +825,45 @@ async def run_react_loop(
         pending_text_parts: list[str] = []
         hold_mode = False
         collected_tool_calls: list[dict[str, Any]] = []
+        token_buffer: list[str] = []
+        token_buffer_length = 0
+        last_token_flush_at = time.monotonic()
         thought_filter = _ThoughtTagFilter()
+        thinking_parts: list[str] = []
+        thinking_started_at: float | None = None
+        thinking_ms: int | None = None
+
+        def _attach_thinking(message: dict[str, Any]) -> None:
+            if thinking_parts:
+                message["thinking"] = "".join(thinking_parts)
+                message["thinking_ms"] = thinking_ms or 0
+
+        async def _flush_token_buffer() -> None:
+            nonlocal token_buffer_length, last_token_flush_at
+            if token_buffer:
+                await emit({
+                    "type": "token",
+                    "chat_id": chat_id,
+                    "delta": "".join(token_buffer),
+                })
+                token_buffer.clear()
+                token_buffer_length = 0
+                last_token_flush_at = time.monotonic()
+
+        async def _emit_token(delta: str) -> None:
+            nonlocal token_buffer_length
+            token_buffer.append(delta)
+            token_buffer_length += len(delta)
+            if token_buffer_length >= 48 or time.monotonic() - last_token_flush_at >= 0.05:
+                await _flush_token_buffer()
 
         async def _process_visible_delta(delta: str) -> None:
             nonlocal hold_mode
             if not delta:
                 return
             assistant_text_parts.append(delta)
-            if not enable_tools:
-                await emit({"type": "token", "chat_id": chat_id, "delta": delta})
+            if not enable_tools or is_summary_call:
+                await _emit_token(delta)
             elif hold_mode:
                 pending_text_parts.append(delta)
             else:
@@ -816,7 +872,7 @@ async def run_react_loop(
                     for idx in (
                         delta.find("{"),
                         delta.find("<"),
-                        delta.find("`"),
+                        delta.find("```"),
                         delta.lower().find("action:"),
                     )
                     if idx >= 0
@@ -825,7 +881,7 @@ async def run_react_loop(
                     trig_idx = min(trig_candidates) if trig_candidates else 0
                     safe_prefix = delta[:trig_idx]
                     if safe_prefix:
-                        await emit({"type": "token", "chat_id": chat_id, "delta": safe_prefix})
+                        await _emit_token(safe_prefix)
                     hold_mode = True
                     pending_text_parts.append(delta[trig_idx:])
                 else:
@@ -834,28 +890,76 @@ async def run_react_loop(
         messages[:] = _trim_context_messages(
             messages, context_length, ollama_tools, current_user_text=user_text
         )
+        loader_task: asyncio.Task[None] | None = None
         try:
-            async for chunk in ollama_client.chat_stream(
+            stream = ollama_client.chat_stream(
                 model=model,
                 messages=messages,
-                tools=ollama_tools,
+                tools=None if is_summary_call else ollama_tools,
                 context_length=context_length,
-            ):
+            )
+            stream_iter = stream.__aiter__()
+            first_chunk = True
+            received_any_chunk = False
+            async def loading_watch() -> None:
+                await asyncio.sleep(2)
+                if not received_any_chunk:
+                    await emit({"type": "agent_status", "chat_id": chat_id, "status": "loading_model"})
+            loader_task = asyncio.create_task(loading_watch())
+            while True:
+                timeout_seconds = settings.ollama_first_token_timeout_seconds if first_chunk else settings.ollama_idle_timeout_seconds
+                try:
+                    chunk = await asyncio.wait_for(anext(stream_iter), timeout=timeout_seconds)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    code = "ollama_first_token_timeout" if first_chunk else "ollama_idle_timeout"
+                    await emit({"type": "error", "chat_id": chat_id, "code": code, "message": "Ollama timed out while generating a response."})
+                    await emit({"type": "done", "chat_id": chat_id, "cancelled": True})
+                    break
                 if cancel_event and cancel_event.is_set():
                     break
-
+                received_any_chunk = True
+                if loader_task.done() is False:
+                    loader_task.cancel()
+                first_chunk = False
+                message_obj = chunk.get("message") if isinstance(chunk, dict) else getattr(chunk, "message", None)
+                thinking = (
+                    message_obj.get("thinking")
+                    if isinstance(message_obj, dict)
+                    else getattr(message_obj, "thinking", None)
+                ) if message_obj is not None else None
+                if thinking:
+                    if thinking_started_at is None:
+                        thinking_started_at = time.monotonic()
+                    thinking_parts.append(str(thinking))
+                    await emit({"type": "thinking_delta", "chat_id": chat_id, "delta": str(thinking)})
                 delta, chunk_calls = _extract_chunk_fields(chunk)
                 if delta:
                     await _process_visible_delta(thought_filter.feed(delta))
-                if chunk_calls and enable_tools:
+                if chunk_calls and enable_tools and not is_summary_call:
                     collected_tool_calls.extend(chunk_calls)
+            if loader_task is not None:
+                if not loader_task.done():
+                    loader_task.cancel()
+                await asyncio.gather(loader_task, return_exceptions=True)
+            await _flush_token_buffer()
         except BaseException as exc:
+            if loader_task is not None:
+                if not loader_task.done():
+                    loader_task.cancel()
+                await asyncio.gather(loader_task, return_exceptions=True)
+            await _flush_token_buffer()
+            if thinking_started_at is not None:
+                thinking_ms = int((time.monotonic() - thinking_started_at) * 1000)
+                await emit({"type": "thinking_done", "chat_id": chat_id, "duration_ms": thinking_ms})
             raw_assistant_content = "".join(assistant_text_parts)
             partial_msg: dict[str, Any] = {
                 "role": "assistant",
                 "content": raw_assistant_content,
                 "tool_mode": tool_mode,
             }
+            _attach_thinking(partial_msg)
             if collected_tool_calls:
                 partial_msg["tool_calls"] = [
                     {
@@ -876,12 +980,15 @@ async def run_react_loop(
                 )
             raise
 
+        if thinking_started_at is not None:
+            thinking_ms = int((time.monotonic() - thinking_started_at) * 1000)
+            await emit({"type": "thinking_done", "chat_id": chat_id, "duration_ms": thinking_ms})
         await _process_visible_delta(thought_filter.finish())
         raw_assistant_content = "".join(assistant_text_parts)
         assistant_content = _strip_tool_call_blocks(raw_assistant_content) if enable_tools else raw_assistant_content
 
         invalid_parse = False
-        if enable_tools and not collected_tool_calls and raw_assistant_content:
+        if enable_tools and not is_summary_call and not collected_tool_calls and raw_assistant_content:
             fallback_calls, invalid_parse = parse_fallback_tool_calls_with_status(raw_assistant_content)
             if fallback_calls:
                 collected_tool_calls.extend(fallback_calls)
@@ -895,11 +1002,23 @@ async def run_react_loop(
                         "message": "Model emitted an invalid tool call format; returning raw text without execution.",
                     }
                 )
+                if invalid_parse_retries == 0:
+                    invalid_parse_retries += 1
+                    messages.append({"role": "assistant", "content": raw_assistant_content})
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Your previous response was not in a valid tool-call format. "
+                            "Retry using a valid tool call, or answer normally without malformed JSON."
+                        ),
+                    })
+                    continue
                 assistant_msg = {
                     "role": "assistant",
                     "content": assistant_content,
                     "tool_mode": tool_mode,
                 }
+                _attach_thinking(assistant_msg)
                 messages.append(assistant_msg)
                 _persist_generated(assistant_msg)
                 break
@@ -907,8 +1026,9 @@ async def run_react_loop(
         if pending_text_parts:
             safe_tail = _strip_tool_call_blocks("".join(pending_text_parts)) if enable_tools else "".join(pending_text_parts)
             if safe_tail and not collected_tool_calls:
-                await emit({"type": "token", "chat_id": chat_id, "delta": safe_tail})
+                await _emit_token(safe_tail)
             pending_text_parts.clear()
+        await _flush_token_buffer()
 
         if not collected_tool_calls:
             if (
@@ -941,6 +1061,7 @@ async def run_react_loop(
                 "content": assistant_content,
                 "tool_mode": tool_mode,
             }
+            _attach_thinking(assistant_msg)
             messages.append(assistant_msg)
             _persist_generated(assistant_msg)
             break
@@ -957,6 +1078,7 @@ async def run_react_loop(
                 for tc in collected_tool_calls
             ],
         }
+        _attach_thinking(assistant_msg)
         if tool_mode == "text_based":
             messages.append({"role": "assistant", "content": raw_assistant_content})
         else:
@@ -970,6 +1092,18 @@ async def run_react_loop(
             call_id = f"call_{uuid.uuid4().hex[:10]}"
             tool_name = tc["name"]
             tool_args = tc["arguments"]
+
+            argument_error = validate_tool_arguments(tool_name, tool_args)
+            if argument_error:
+                await emit({
+                    "type": "tool_result",
+                    "chat_id": chat_id,
+                    "call_id": call_id,
+                    "result": None,
+                    "error": argument_error,
+                })
+                _append_tool_outcome(tool_name, call_id, f"Error: {argument_error}")
+                continue
 
             sig = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, ensure_ascii=False)}"
             is_write_op = tool_name in ("create_file", "write_file", "edit_file")
@@ -1009,6 +1143,8 @@ async def run_react_loop(
                     preview = await asyncio.to_thread(
                         preview_edit_file_details, project_root, path, old_text, new_text
                     )
+                    preview_target = await asyncio.to_thread(resolve_project_path, project_root, path)
+                    preview_hash = hashlib.sha256(preview_target.read_bytes()).hexdigest()
                     diff_lines_count = count_diff_changed_lines(preview["diff"])
                     edited_content: str | None = None
                     if (
@@ -1017,6 +1153,8 @@ async def run_react_loop(
                             mode,
                             smart_approval,
                             diff_lines=diff_lines_count,
+                            path=path,
+                            tainted=tainted,
                         )
                         and request_approval is not None
                     ):
@@ -1064,7 +1202,7 @@ async def run_react_loop(
 
                     snap_sha = await _ensure_turn_snapshot()
                     edit_result = await asyncio.to_thread(
-                        edit_file, project_root, path, old_text, new_text, edited_content
+                        edit_file, project_root, path, old_text, new_text, edited_content, preview_hash
                     )
                     read_file_cache.pop(resolve_project_path(project_root, path), None)
                     if snap_sha:
@@ -1105,6 +1243,8 @@ async def run_react_loop(
                             mode,
                             smart_approval,
                             diff_lines=count_diff_changed_lines(preview_diff),
+                            path=path,
+                            tainted=tainted,
                         )
                         and request_approval is not None
                     ):
@@ -1182,6 +1322,8 @@ async def run_react_loop(
                             mode,
                             smart_approval,
                             cmd=cmd,
+                            path=cwd,
+                            tainted=tainted,
                         )
                         and request_approval is not None
                     ):
@@ -1221,6 +1363,7 @@ async def run_react_loop(
                             await emit(
                                 {
                                     "type": "tool_result",
+                                    "chat_id": chat_id,
                                     "call_id": call_id,
                                     "result": None,
                                     "error": reject_msg,
@@ -1243,7 +1386,9 @@ async def run_react_loop(
                             "detail": cmd,
                         }
                     )
-                    cmd_result = await asyncio.to_thread(run_command, project_root, cmd, cwd, 60.0)
+                    cmd_result = await asyncio.to_thread(
+                        run_command, project_root, cmd, cwd, 60.0, cancel_event
+                    )
                     terminal_event: dict[str, Any] = {
                         "type": "terminal_output",
                         "chat_id": chat_id,
@@ -1305,6 +1450,8 @@ async def run_react_loop(
                 if tool_name in ("edit_file", "create_file", "write_file"):
                     tool_event["path"] = str(tool_args.get("path", ""))
                 await emit(tool_event)
+                if any(phrase in result_str.lower() for phrase in prompt_injection_phrases):
+                    tainted = True
                 _append_tool_outcome(tool_name, call_id, result_str)
             except Exception as exc:
                 err_msg = str(exc)

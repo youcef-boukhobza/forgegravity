@@ -92,7 +92,6 @@ def test_explicit_safe_commands_not_blocked(cmd: str) -> None:
         "Get-Content ..\\secret.txt",
         "Remove-Item . -Recurse",
         "del secret.txt",
-        "npm run build",
         "pytest | evil",
     ],
 )

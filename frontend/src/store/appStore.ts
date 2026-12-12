@@ -77,7 +77,7 @@ export interface AttachedFileItem {
   truncated?: boolean;
 }
 
-export type AgentLiveStatus = "idle" | "thinking" | "waiting_permission" | "running_command";
+export type AgentLiveStatus = "idle" | "thinking" | "waiting_permission" | "running_command" | "loading_model";
 
 export interface EditorFileTab {
   path: string;
@@ -110,6 +110,15 @@ export interface ChatMessageItem {
   snapshotUndone?: boolean;
 }
 
+export interface ChatRuntimeState {
+  messages: ChatMessageItem[];
+  isStreaming: boolean;
+  agentStatus: AgentLiveStatus;
+  agentStatusDetail: string | null;
+  pendingApprovals: unknown[];
+  terminalEntries: TerminalEntry[];
+}
+
 interface AppStoreState {
   onboardingCompleted: boolean | null;
   ollamaUrl: string;
@@ -130,7 +139,10 @@ interface AppStoreState {
   theme: ThemeMode;
   fontSize: FontSizeOption;
   mascotSounds: boolean;
+  performanceMode: boolean;
+  showThinking: boolean;
   activeChatId: number | null;
+  chatStates: Record<number, ChatRuntimeState>;
   activeChatModel: string | null;
   chats: ChatSummary[];
   availableModels: OllamaModel[];
@@ -174,6 +186,8 @@ interface AppStoreState {
     fontSize?: FontSizeOption;
     mascotEnabled?: boolean;
     mascotSounds?: boolean;
+    performanceMode?: boolean;
+    showThinking?: boolean;
   }) => void;
   setHardwareProfile: (hardware: HardwareProfile | null) => void;
   setActiveProject: (project: { id: number; name: string; path: string; hasGit?: boolean } | null) => void;
@@ -290,7 +304,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     theme: "dark",
     fontSize: "medium",
     mascotSounds: false,
+    performanceMode: getInitialBool(localStorage, "forge.performanceMode", false),
+    showThinking: getInitialBool(localStorage, "forge.showThinking", true),
     activeChatId: null,
+    chatStates: {},
     activeChatModel: null,
     chats: [],
     availableModels: [],

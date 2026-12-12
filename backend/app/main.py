@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import uuid
-import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -19,24 +18,32 @@ from sqlmodel import Session, select
 
 from app.agent.git_snapshots import has_git_repo
 from app.agent.loop import normalize_command, run_react_loop
+from app.agent.tools import kill_all_background_processes
 from app.config import settings as app_settings
 from app.db import get_engine, get_setting, init_db, set_setting
 from app.models import Chat, ChatFile, Message, ModelCache, Project, utc_now
 from app.ollama_client import OllamaClient
 from app.routes.api import router as api_router
-from app.security import SecurityError, resolve_project_path
+from app.security import SESSION_TOKEN as SECURITY_SESSION_TOKEN, SecurityError, resolve_project_path
+
+_OLLAMA_CLIENTS: dict[str, OllamaClient] = {}
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     default_proj = os.environ.get("FORGEGRAVITY_DEFAULT_PROJECT")
     init_db(default_project_path=Path(default_proj) if default_proj else Path.cwd())
-    yield
+    try:
+        yield
+    finally:
+        kill_all_background_processes()
+        for client in list(_OLLAMA_CLIENTS.values()):
+            await client.aclose()
+        _OLLAMA_CLIENTS.clear()
 
 
 app = FastAPI(title="Forgegravity API", version="0.1.0", lifespan=lifespan)
-SESSION_TOKEN = getattr(app, "state", None)
-SESSION_TOKEN = getattr(app.state, "session_token", None) or secrets.token_urlsafe(32)
+SESSION_TOKEN = getattr(app.state, "session_token", None) or SECURITY_SESSION_TOKEN
 app.state.session_token = SESSION_TOKEN
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
@@ -121,9 +128,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     send_lock = asyncio.Lock()
     connection_chat_id: int | None = None
 
-    async def emit(payload: dict[str, Any]) -> None:
-        async with send_lock:
-            await websocket.send_json(payload)
+    async def emit(payload: dict[str, Any]) -> bool:
+        if getattr(websocket.client_state, "name", "") == "DISCONNECTED":
+            return False
+        try:
+            async with send_lock:
+                await websocket.send_json(payload)
+            return True
+        except (WebSocketDisconnect, RuntimeError):
+            return
 
     async def handle_send_message(data: dict[str, Any]) -> None:
         nonlocal connection_chat_id
@@ -158,7 +171,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 )
 
         if not text and not attachments:
-            await emit({"type": "error", "message": "Message text cannot be empty."})
+            await emit({"type": "error", "chat_id": chat_id, "message": "Message text cannot be empty."})
             return
         if not text and attachments:
             text = "Analyze attached files: " + ", ".join(a["name"] for a in attachments)
@@ -188,7 +201,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         else session.exec(select(Project).order_by(Project.last_opened.desc())).first()
                     )
                     if project is None or project.id is None:
-                        await emit({"type": "error", "message": "No active project open."})
+                        await emit({"type": "error", "chat_id": chat_id, "message": "No active project open."})
                         return
                     chosen_model = requested_model or get_setting(session, "selected_model", "")
                     chat = Chat(
@@ -211,7 +224,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     chat.model = requested_model
 
             if not general_chat and project is None:
-                await emit({"type": "error", "message": "Project not found."})
+                await emit({"type": "error", "chat_id": chat_id, "message": "Project not found."})
                 return
 
             model = requested_model or chat.model or get_setting(session, "selected_model", "")
@@ -219,6 +232,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await emit(
                     {
                         "type": "error",
+                        "chat_id": chat_id,
                         "message": "No Ollama model selected. Open Setup or Settings to pick a model.",
                     }
                 )
@@ -317,10 +331,28 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     except Exception:
                         continue
 
-        client = OllamaClient(host=ollama_url)
+        cancel_event = asyncio.Event()
+        setup_task = asyncio.current_task()
+        if setup_task is None:
+            raise RuntimeError("WebSocket message setup has no current task.")
+        active_tasks[chat_id] = (setup_task, cancel_event)
+        connection_chat_id = chat_id
+
+        if isinstance(OllamaClient, type):
+            client = _OLLAMA_CLIENTS.get(ollama_url)
+            if client is None:
+                client = OllamaClient(host=ollama_url)
+                _OLLAMA_CLIENTS[ollama_url] = client
+        else:
+            client = OllamaClient(host=ollama_url)
         if cached_supports_tools is None:
             try:
                 supports_native_tools = await client.check_model_supports_tools(model)
+            except asyncio.CancelledError:
+                active_tasks.pop(chat_id, None)
+                await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
+                await emit({"type": "done", "chat_id": chat_id, "cancelled": True})
+                return
             except Exception:
                 supports_native_tools = True
         else:
@@ -351,8 +383,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             }
         )
 
-        cancel_event = asyncio.Event()
-
         async def request_approval(req_data: dict[str, Any]) -> dict[str, Any]:
             request_id = f"req_{uuid.uuid4().hex[:10]}"
             loop = asyncio.get_running_loop()
@@ -367,7 +397,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 }
             )
             try:
-                return await fut
+                try:
+                    return await asyncio.wait_for(fut, timeout=float(app_settings.approval_timeout_seconds))
+                except asyncio.TimeoutError:
+                    await emit({
+                        "type": "approval_expired",
+                        "chat_id": chat_id,
+                        "request_id": request_id,
+                    })
+                    return {"decision": "reject", "reason": "approval timed out"}
             finally:
                 pending_approvals.pop(request_id, None)
 
@@ -403,23 +441,26 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
         async def _run() -> None:
             def persist_generated(msg: dict[str, Any]) -> None:
-                with Session(get_engine()) as save_session:
-                    save_session.add(
-                        Message(
-                            chat_id=chat_id,
-                            role=msg["role"],
-                            content=msg.get("content", ""),
-                            tool_calls_json=(
-                                json.dumps(msg["tool_calls"])
-                                if msg.get("tool_calls")
-                                else None
-                            ),
-                            tool_call_id=msg.get("tool_call_id"),
-                            snapshot_sha=msg.get("snapshot_sha"),
-                            tool_mode=msg.get("tool_mode", tool_mode),
+                def save() -> None:
+                    with Session(get_engine()) as save_session:
+                        save_session.add(
+                            Message(
+                                chat_id=chat_id,
+                                role=msg["role"],
+                                content=msg.get("content", ""),
+                                tool_calls_json=(json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else None),
+                                tool_call_id=msg.get("tool_call_id"),
+                                snapshot_sha=msg.get("snapshot_sha"),
+                                tool_mode=msg.get("tool_mode", tool_mode),
+                                thinking=msg.get("thinking"),
+                                thinking_ms=msg.get("thinking_ms"),
+                            )
                         )
-                    )
-                    save_session.commit()
+                        save_session.commit()
+                try:
+                    asyncio.get_running_loop().create_task(asyncio.to_thread(save))
+                except RuntimeError:
+                    save()
 
             try:
                 generated = await run_react_loop(
@@ -452,16 +493,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             except asyncio.CancelledError:
                 await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
                 await emit({"type": "mascot_state", "state": "idle"})
-                await emit({"type": "done", "chat_id": chat_id})
+                await emit({"type": "done", "chat_id": chat_id, "cancelled": True})
             except Exception as exc:
                 await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
                 await emit({"type": "mascot_state", "state": "confused"})
-                await emit({"type": "error", "message": f"Agent error: {exc}"})
+                await emit({"type": "error", "chat_id": chat_id, "message": f"Agent error: {exc}"})
                 await emit({"type": "done", "chat_id": chat_id})
             finally:
                 active_tasks.pop(chat_id, None)
 
-        task = asyncio.create_task(_run())
+        task = asyncio.create_task(_run(), name=f"forge-agent:{chat_id}")
         active_tasks[chat_id] = (task, cancel_event)
         connection_chat_id = chat_id
 
@@ -484,7 +525,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             elif msg_type == "echo":
                 await emit({"type": "echo", "payload": raw.get("payload")})
             elif msg_type == "send_message":
-                await handle_send_message(raw)
+                asyncio.create_task(handle_send_message(raw))
             elif msg_type == "approve":
                 req_id = str(raw.get("request_id") or "")
                 entry = pending_approvals.get(req_id)
@@ -523,15 +564,33 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                             session.commit()
                             await emit({"type": "project_switched", "project_id": pid})
             else:
-                await emit({"type": "error", "message": f"Unknown event type: {msg_type!r}"})
+                await emit({"type": "error", "chat_id": connection_chat_id, "message": f"Unknown event type: {msg_type!r}"})
     except WebSocketDisconnect:
         for _cid, fut in pending_approvals.values():
             if not fut.done():
                 fut.cancel()
         pending_approvals.clear()
+        tasks = []
         for task, cancel_event in active_tasks.values():
             cancel_event.set()
             task.cancel()
+            tasks.append(task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        kill_all_background_processes()
+    finally:
+        for _cid, fut in pending_approvals.values():
+            if not fut.done():
+                fut.cancel()
+        pending_approvals.clear()
+        tasks = []
+        for task, cancel_event in active_tasks.values():
+            cancel_event.set()
+            task.cancel()
+            tasks.append(task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        kill_all_background_processes()
 
 
 _frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"

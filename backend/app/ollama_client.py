@@ -50,7 +50,7 @@ class OllamaClient:
 
     def __init__(self, host: str = "http://localhost:11434") -> None:
         self.host = host.rstrip("/")
-        self._client = ollama.AsyncClient(host=self.host)
+        self._client = ollama.AsyncClient(host=self.host, timeout=180.0)
 
     async def aclose(self) -> None:
         """Close the underlying Ollama SDK client."""
