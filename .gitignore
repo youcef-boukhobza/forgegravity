@@ -9,6 +9,8 @@ venv/
 *.tsbuildinfo
 .ruff_cache/
 .mypy_cache/
+backend/build/
+backend/dist/
 
 # Node
 node_modules/

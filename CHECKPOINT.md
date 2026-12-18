@@ -88,3 +88,49 @@ npm --prefix frontend run test:offline
 
 ## Next Task
 WAITING FOR USER: جرّب `npm --prefix frontend test` في `cmd` بعد T02 (وإذا استمر الخطأ، انتقل إلى T03/T04 محليًا مع إنترنت)، ثم commit يدوي + push.
+
+## EXE Build — Analysis
+- **uvicorn (`backend/app/cli.py`):** يُستدعى برمجيًا عبر `uvicorn.run("app.main:app", ...)`؛ يدعم بالفعل `--no-browser`, `--host`, `--port`, `--reload`, `--allow-network-bind`. **تحسين التجميد (T03):** تمرير كائن `fastapi_app` مباشرة عند `not reload` أو `sys.frozen=True` مع تعطيل `reload` لتجنب فشل dynamic import داخل `.exe`.
+- **`frontend/dist` (`backend/app/main.py`):** كان يُحل عبر `Path(__file__).resolve().parents[2] / "frontend" / "dist"` فقط. **تحسين التجميد (T03):** أُضيف `_resolve_frontend_dist()` لدعم `sys.frozen` + `sys._MEIPASS / "frontend" / "dist"` مع fallback للمسار التطويري. (تحققت الحالتان: `NORMAL` و`FROZEN` بنجاح.)
+- **data dir (`backend/app/config.py`):** يعمل بدون أي تعديل في حالة التجميد؛ يستخدم `FORGEGRAVITY_DATA_DIR` ثم `%APPDATA%\Forgegravity` على Windows (`mkdir(parents=True, exist_ok=True)`).
+- **الأيقونة (`icon.ico`):** غير موجودة (`assets/` و`assets/brand/icon.ico` = `False`)؛ ضُبط `forgegravity.spec` لاستعمالها تلقائيًا إن أُضيفت لاحقًا (`icon=None` حاليًا).
+- **`frontend/dist/index.html`:** موجود وجاهز للتجميع (`True`).
+- **البيئة:** `backend/.venv` بدون `pip.exe` (مُدارة عبر `uv.exe`)، و`pyinstaller` غير مثبت.
+
+## EXE Build — Files & Verification
+- `backend/pyproject.toml`: إضافة extra `packaging = ["pyinstaller>=6.0"]`.
+- `backend/forgegravity.spec`: spec كامل لـ onefile + `console=True` + `upx=False` + تضمين `frontend/dist` و`certifi` و52 hidden imports (كلها `MISSING: []`).
+- `backend/scripts/build_exe.ps1`: سكربت بناء + اختبار دخاني تلقائي (`--no-browser --port 8080`, فحص `/api/health`, `/`, و`%APPDATA%\Forgegravity`) — اجتاز فحص syntax (`PS1_SYNTAX=OK`).
+- `.gitignore`: إضافة `backend/build/` و`backend/dist/`.
+- `backend/app/main.py` و`backend/app/cli.py`: دعم frozen state بأقل تعديل ممكن.
+- `backend\.venv\Scripts\pytest.exe backend\tests -q`: **221 passed, 0 failed, 1 warning** (`16.10s`).
+- `SPEC_SYNTAX=OK` | `PS1_SYNTAX=OK` | `NORMAL`/`FROZEN` `_resolve_frontend_dist()` OK | 52/52 hidden imports OK.
+
+## EXE Build — Blocked
+- تعذّر بناء `backend/dist/forgegravity.exe` داخل الساندبوكس لأن `pyinstaller` غير مثبت في `backend/.venv` وغير موجود في `uv` cache، والشبكة معطّلة في الساندبوكس (`uv pip install --offline --dry-run ... pyinstaller` → `pyinstaller was not found in the cache`).
+- **أوامر البناء والاختبار اليدوية (`cmd` أو `PowerShell`):**
+  ```cmd
+  cd /d c:\Users\tssyo\Desktop\forgegravity
+  uv pip install --python backend\.venv\Scripts\python.exe pyinstaller
+  powershell -ExecutionPolicy Bypass -File backend\scripts\build_exe.ps1
+  ```
+  ثم لاختبار يدوي:
+  ```cmd
+  backend\dist\forgegravity.exe --no-browser --port 8080
+  curl http://127.0.0.1:8080/api/health
+  ```
+
+## EXE Build — Status
+- `in_progress`: —
+- `last_done`: WS Auth Fix
+- `next_task`: WAITING FOR USER — test exe
+
+## WS Debug
+- **السبب الجذري للـ 403 (و`/api/bootstrap` spam):** قائمة `ALLOWED_ORIGINS` في `backend/app/main.py` كانت ثابتة على المنافذ `5173`, `4173`, `8000` فقط. عند تشغيل الـ exe على `--port 8090` يرسل المتصفح `Origin: http://127.0.0.1:8090`، فيرفضه معالج `/ws` بـ `code=1008 ("Invalid Origin")` (HTTP `403` قبل `accept`). ثم يعيد `ForgeWebSocket.openConnection()` المحاولة فيستدعي `/api/bootstrap` بشكل متكرر.
+- **الإصلاح (`backend/app/main.py`):** إضافة `_extract_hostname_from_url()` و`_is_allowed_origin(origin, host_header)` لقبول أي منفذ loopback (`localhost`, `127.0.0.1`, `::1`) فقط (سواء نفس المنفذ أو Vite proxy `localhost:5173`) مع رفض `evil.com` و`testserver` وnon-http schemes، وتطبيقه على `/ws` (مع فحص `Host` أولًا ثم `Origin` ثم `?token=`/header) وعلى `/api/bootstrap`.
+- **الاختبارات الجديدة (`backend/tests/test_ws_auth.py` — 6 tests):** قبول `127.0.0.1:8090` و`localhost:8090` وVite dev `localhost:5173` مع توكن صالح، ورفض `wrong-token` وغياب التوكن و`http://evil.com` (`code=1008`).
+- **`build_exe.ps1`:** أُضيف فحص WebSocket فعلي عبر `System.Net.WebSockets.ClientWebSocket` مع `Origin: http://127.0.0.1:$SmokePort` والتوكن من `/api/bootstrap` (`PS1_SYNTAX=OK`).
+- **التحقق:**
+  - `backend\.venv\Scripts\pytest.exe backend\tests -q`: **227 passed, 0 failed, 1 warning** (`17.03s`).
+  - `vitest` / `tsc` / `test:offline`: `NODE=False` داخل الساندبوكس (`C:\Program Files\nodejs\node.exe` غير متاح في بيئة الساندبوكس) — لم يُلمس أي ملف frontend.
+  - إعادة بناء `forgegravity.exe`: نجحت خطوات Analysis/PYZ/PKG بالكامل، وتوقفت عند آخر خطوة باستبدال الملف بسبب قفل العملية القديمة: `PermissionError: [WinError 5] Access is denied: '...\backend\dist\forgegravity.exe'` (أغلق `forgegravity.exe` القديم ثم أعد البناء).

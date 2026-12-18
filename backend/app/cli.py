@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -41,12 +42,23 @@ def main() -> None:
     if not args.no_browser:
         webbrowser.open(f"http://{args.host}:{args.port}/")
 
-    uvicorn.run(
-        "app.main:app",
-        host=args.host,
-        port=args.port,
-        reload=args.reload,
-    )
+    is_frozen = bool(getattr(sys, "frozen", False))
+    if args.reload and not is_frozen:
+        uvicorn.run(
+            "app.main:app",
+            host=args.host,
+            port=args.port,
+            reload=True,
+        )
+    else:
+        from app.main import app as fastapi_app
+
+        uvicorn.run(
+            fastapi_app,
+            host=args.host,
+            port=args.port,
+            reload=False,
+        )
 
 
 if __name__ == "__main__":

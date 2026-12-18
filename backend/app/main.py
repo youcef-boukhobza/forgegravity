@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -72,6 +73,24 @@ def _extract_hostname(host_header: str) -> str:
     return (parsed.hostname or "").lower()
 
 
+def _extract_hostname_from_url(raw_url: str) -> str:
+    try:
+        parsed = urlparse(raw_url.strip())
+    except ValueError:
+        return ""
+    if parsed.scheme not in {"http", "https"}:
+        return ""
+    return (parsed.hostname or "").lower()
+
+
+def _is_allowed_origin(origin: str | None, host_header: str) -> bool:
+    if not origin:
+        return True
+    origin_host = _extract_hostname_from_url(origin)
+    host_host = _extract_hostname(host_header)
+    return bool(origin_host and origin_host in ALLOWED_HOSTNAMES and host_host in ALLOWED_HOSTNAMES)
+
+
 ALLOWED_ORIGINS = {
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -103,7 +122,8 @@ async def release_security_middleware(request: Request, call_next):
 @app.get("/api/bootstrap")
 async def bootstrap(request: Request) -> dict[str, str]:
     origin = request.headers.get("origin")
-    if origin and origin not in ALLOWED_ORIGINS:
+    host_header = request.headers.get("host") or ""
+    if origin and not _is_allowed_origin(origin, host_header):
         return Response("Invalid Origin", status_code=403)  # type: ignore[return-value]
     return {"session_token": app.state.session_token}
 
@@ -147,13 +167,14 @@ async def emit_ws_json(
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    origin = websocket.headers.get("origin")
-    if origin and origin not in ALLOWED_ORIGINS:
-        await websocket.close(code=1008, reason="Invalid Origin")
-        return
-    hostname = _extract_hostname(websocket.headers.get("host") or "")
+    host_header = websocket.headers.get("host") or ""
+    hostname = _extract_hostname(host_header)
     if hostname not in ALLOWED_HOSTNAMES:
         await websocket.close(code=1008, reason="Invalid Host")
+        return
+    origin = websocket.headers.get("origin")
+    if origin and not _is_allowed_origin(origin, host_header):
+        await websocket.close(code=1008, reason="Invalid Origin")
         return
     token = websocket.query_params.get("token") or websocket.headers.get("x-forgegravity-token")
     if token != app.state.session_token:
@@ -632,6 +653,16 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         kill_all_background_processes()
 
 
-_frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-if _frontend_dist.exists():
+def _resolve_frontend_dist() -> Path | None:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidate = Path(sys._MEIPASS) / "frontend" / "dist"  # type: ignore[attr-defined]
+        if candidate.exists():
+            return candidate
+    project_root = Path(__file__).resolve().parents[2]
+    candidate = project_root / "frontend" / "dist"
+    return candidate if candidate.exists() else None
+
+
+_frontend_dist = _resolve_frontend_dist()
+if _frontend_dist is not None:
     app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")

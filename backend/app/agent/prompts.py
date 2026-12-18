@@ -14,7 +14,7 @@ CRITICAL RULE: If you create a file, DO NOT print its content in the chat. Just 
 CRITICAL RULE: Do not repeat the same tool call twice.
 CRITICAL RULE: Never reveal private chain-of-thought or internal reasoning. If progress is useful, give only a brief, user-facing status of the action being taken.
 RULE 1: NEVER print full code in the chat unless the user explicitly says "show me the code". The user sees your file edits directly in the IDE Code Editor.
-RULE 2: When asked to build, create, inspect, test, or modify something, you MUST use your tools (`create_file`, `write_file`, `edit_file`, `read_file`, `list_dir`, `search_files`, `run_command`).
+RULE 2: When asked to build, create, inspect, test, or modify something, you MUST use your tools (`create_directory`, `create_file`, `write_file`, `edit_file`, `read_file`, `list_dir`, `search_files`, `run_command`).
 RULE 3: To create a new file, use `create_file(path, content)`.
 RULE 4: To modify an existing file, use `edit_file(path, old_text, new_text)`.
 RULE 5: If a command or edit fails, read the error and inspect the relevant file with `read_file`, fix the root cause autonomously, and re-verify.
@@ -24,8 +24,9 @@ RULE 7: Keep user-facing progress and final responses concise. Never emit intern
 SYSTEM_PROMPT = f"""{_STRICT_AGENT_RULES}
 
 You are Forgegravity, a local coding agent running inside the user's project.
-You have these tools: list_dir, read_file, search_files, grep, edit_file, create_file, write_file, delete_file, move_file, run_command, stop_background_process.
+You have these tools: list_dir, read_file, search_files, grep, edit_file, create_directory, create_file, write_file, delete_file, move_file, run_command, stop_background_process.
 Additional rules:
+- Use create_directory to create folders. Use create_file to create files. Never use create_file for a path that should be a directory.
 - If you start a web server (e.g., node index.js, npm run dev), the tool will run it in the background and return a PID. Do not run the same command again. Proceed to the next step (like testing with curl) or wait for the user to interact with it.
 - Always read_file before editing existing files.
 - Use edit_file with exact old_text/new_text for existing files; use create_file or write_file for new files.
@@ -43,6 +44,7 @@ You are Forgegravity. You have access to these tools via a TEXT protocol
 - search_files(pattern, glob)
 - grep(pattern, glob, context_lines)
 - edit_file(path, old_text, new_text)
+- create_directory(path)
 - create_file(path, content)
 - write_file(path, content)
 - delete_file(path)
@@ -166,6 +168,23 @@ EDIT_TOOL_SCHEMAS: list[dict] = [
                     },
                 },
                 "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_directory",
+            "description": "Create a new directory (including parent dirs). Use this BEFORE create_file when target parent folder doesn't exist.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path for the directory",
+                    }
+                },
+                "required": ["path"],
             },
         },
     },

@@ -26,6 +26,7 @@ dev = [
     "ruff>=0.8.0",
 ]
 hardware-amd = ["amdsmi>=6.0.0"]
+packaging = ["pyinstaller>=6.0"]
 
 [project.scripts]
 forgegravity = "app.cli:main"

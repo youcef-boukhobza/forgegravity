@@ -261,6 +261,37 @@ def preview_edit_file(project_root: Path, path: str, old_text: str, new_text: st
     return str(preview_edit_file_details(project_root, path, old_text, new_text)["diff"])
 
 
+def _parent_file_conflict_message(project_root: Path, target: Path, path: str) -> str | None:
+    """Return a clear error message if any parent segment of `target` exists as a file."""
+    root = Path(project_root).resolve()
+    for parent in target.parents:
+        if parent == root or not parent.is_relative_to(root):
+            break
+        if parent.exists() and parent.is_file():
+            rel_parent = parent.relative_to(root).as_posix()
+            return (
+                f"Cannot create '{path}': parent '{rel_parent}' exists as a FILE "
+                "(not a directory). Use create_directory first, or choose a different path."
+            )
+    return None
+
+
+def create_directory(project_root: Path, path: str) -> dict[str, Any]:
+    """Create a directory (and parents if needed) inside `project_root`."""
+    target = resolve_project_path(project_root, path, for_write=True)
+    if target.exists() and not target.is_dir():
+        return {"ok": False, "error": f"'{path}' exists as a file, not a directory"}
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        parent_err = _parent_file_conflict_message(project_root, target, path)
+        if parent_err:
+            return {"ok": False, "error": parent_err}
+        return {"ok": False, "error": f"Failed to create directory '{path}': {exc}"}
+    rel = target.relative_to(Path(project_root).resolve()).as_posix()
+    return {"ok": True, "path": rel}
+
+
 def _atomic_write_bytes(target: Path, encoded: bytes) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
@@ -288,7 +319,13 @@ def edit_file(
 ) -> dict[str, Any]:
     """Apply a surgical replacement (or user-edited content override) to a sandboxed file."""
     target = resolve_project_path(project_root, path, for_write=True)
-    raw_original = target.read_bytes()
+    try:
+        raw_original = target.read_bytes()
+    except OSError as exc:
+        parent_err = _parent_file_conflict_message(project_root, target, path)
+        if parent_err:
+            raise ToolExecutionError(parent_err) from exc
+        raise ToolExecutionError(f"Failed to edit '{path}': {exc}") from exc
     if expected_content_hash is not None:
         actual_hash = hashlib.sha256(raw_original).hexdigest()
         if actual_hash != expected_content_hash:
@@ -323,7 +360,13 @@ def edit_file(
             encoded = updated.encode("utf-8")
         except UnicodeEncodeError:
             encoded = updated.encode("cp1252")
-    _atomic_write_bytes(target, encoded)
+    try:
+        _atomic_write_bytes(target, encoded)
+    except OSError as exc:
+        parent_err = _parent_file_conflict_message(project_root, target, path)
+        if parent_err:
+            raise ToolExecutionError(parent_err) from exc
+        raise ToolExecutionError(f"Failed to edit '{path}': {exc}") from exc
     return {
         "path": path,
         "old_content": old_content,
@@ -349,8 +392,14 @@ def create_file(
             f"File exceeds maximum size of {settings.max_file_bytes} bytes: {path!r}"
         )
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_bytes(target, encoded)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_bytes(target, encoded)
+    except OSError as exc:
+        parent_err = _parent_file_conflict_message(project_root, target, path)
+        if parent_err:
+            raise ToolExecutionError(parent_err) from exc
+        raise ToolExecutionError(f"Failed to create '{path}': {exc}") from exc
     diff_lines = difflib.unified_diff(
         [],
         content.splitlines(keepends=True),
@@ -399,7 +448,13 @@ def write_file(
     if target.exists() and target.is_file():
         old_content = read_file(project_root, path)
 
-    _atomic_write_bytes(target, encoded)
+    try:
+        _atomic_write_bytes(target, encoded)
+    except OSError as exc:
+        parent_err = _parent_file_conflict_message(project_root, target, path)
+        if parent_err:
+            raise ToolExecutionError(parent_err) from exc
+        raise ToolExecutionError(f"Failed to write '{path}': {exc}") from exc
     diff_lines = difflib.unified_diff(
         old_content.splitlines(keepends=True),
         content.splitlines(keepends=True),

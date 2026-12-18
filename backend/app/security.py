@@ -30,6 +30,22 @@ _SAFE_NPM_SCRIPTS: frozenset[str] = frozenset({
     "start",
     "serve",
 })
+_NPM_BUILTINS: frozenset[str] = frozenset({
+    "init",
+    "install",
+    "i",
+    "create",
+    "add",
+    "uninstall",
+    "remove",
+    "update",
+    "outdated",
+    "list",
+    "ls",
+    "info",
+    "view",
+    "audit",
+})
 
 _DENYLIST_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(sudo|runas)\b", re.I), "Privilege escalation is blocked."),
@@ -120,16 +136,24 @@ def validate_command(cmd: str) -> None:
     if args:
         program = Path(args[0].strip("\"'")).name.lower()
         if program in ("npm", "npm.cmd"):
-            if len(args) >= 3 and args[1].lower() in ("run", "run-script"):
-                script = args[2]
-            elif len(args) >= 2:
-                script = args[1]
-            else:
+            if len(args) < 2:
                 raise SecurityError("npm run requires an explicit allowlisted script.")
-            if "*" in script:
-                raise SecurityError("Wildcard npm scripts are blocked.")
-            if script.lower() not in _SAFE_NPM_SCRIPTS:
-                raise SecurityError(f"npm run {script} requires approval (not in safe allowlist)")
+            sub = args[1].lower()
+            if sub in ("run", "run-script", "r"):
+                if len(args) < 3:
+                    raise SecurityError("npm run requires an explicit allowlisted script.")
+                script = args[2]
+                if "*" in script:
+                    raise SecurityError("Wildcard npm scripts are blocked.")
+                if script.lower() not in _SAFE_NPM_SCRIPTS:
+                    raise SecurityError(f"npm run {script} requires approval (not in safe allowlist)")
+            elif sub in _NPM_BUILTINS:
+                pass
+            else:
+                if "*" in args[1]:
+                    raise SecurityError("Wildcard npm scripts are blocked.")
+                if sub not in _SAFE_NPM_SCRIPTS:
+                    raise SecurityError(f"npm run {args[1]} requires approval (not in safe allowlist)")
     for arg in args[1:]:
         if arg.startswith("-"):
             continue

@@ -17,6 +17,7 @@ from app.agent.git_snapshots import create_git_snapshot, has_git_repo
 from app.agent.prompts import AGENT_TOOL_SCHEMAS, GENERAL_CHAT_SYSTEM_PROMPT, SYSTEM_PROMPT
 from app.agent.tools import (
     ToolExecutionError,
+    create_directory,
     create_file,
     delete_file,
     edit_file,
@@ -160,6 +161,7 @@ _KNOWN_TOOL_NAMES = {
     "search_files",
     "grep",
     "edit_file",
+    "create_directory",
     "create_file",
     "write_file",
     "delete_file",
@@ -1223,6 +1225,15 @@ async def run_react_loop(
                     if snap_sha:
                         edit_result["snapshot_sha"] = snap_sha
                     result_str = json.dumps(edit_result, indent=2, ensure_ascii=False)
+                elif tool_name == "create_directory":
+                    path = str(tool_args["path"])
+                    try:
+                        dir_result = await asyncio.to_thread(create_directory, project_root, path)
+                    except SecurityError as sec_exc:
+                        raise ToolExecutionError(str(sec_exc)) from sec_exc
+                    if not dir_result.get("ok"):
+                        raise ToolExecutionError(str(dir_result.get("error") or f"Failed to create directory '{path}'"))
+                    result_str = json.dumps(dir_result, indent=2, ensure_ascii=False)
                 elif tool_name in ("create_file", "write_file"):
                     path = str(tool_args["path"])
                     content_str = str(tool_args.get("content", ""))
@@ -1322,7 +1333,6 @@ async def run_react_loop(
                     cmd = str(tool_args.get("cmd") or tool_args.get("command") or "")
                     cwd = str(tool_args.get("cwd") or ".")
                     try:
-                        validate_command(cmd)
                         work_dir = resolve_project_path(project_root, cwd)
                     except SecurityError as sec_exc:
                         raise ToolExecutionError(str(sec_exc)) from sec_exc
@@ -1330,6 +1340,8 @@ async def run_react_loop(
                         raise ToolExecutionError(f"Working directory does not exist: {cwd!r}")
 
                     whitelisted = is_command_whitelisted(cmd, active_whitelist)
+                    approved_scope = "once"
+                    approved_via_modal = False
                     if (
                         not whitelisted
                         and should_request_approval(
@@ -1360,7 +1372,7 @@ async def run_react_loop(
                             }
                         )
                         decision = str(decision_payload.get("decision") or "reject").lower()
-                        scope = str(decision_payload.get("scope") or "once").lower()
+                        approved_scope = str(decision_payload.get("scope") or "once").lower()
                         reason = str(decision_payload.get("reason") or "").strip()
                         if decision not in ("apply", "run", "allow", "yes"):
                             if reason:
@@ -1386,12 +1398,19 @@ async def run_react_loop(
                             )
                             await _append_tool_outcome(tool_name, call_id, f"Rejected: {reject_msg}")
                             continue
-                        if scope in ("conversation", "global"):
-                            norm_cmd = normalize_command(cmd)
-                            if norm_cmd:
-                                active_whitelist.add(norm_cmd)
-                            if on_command_whitelist_add is not None:
-                                await on_command_whitelist_add(norm_cmd, scope)
+                        approved_via_modal = True
+
+                    try:
+                        validate_command(cmd)
+                    except SecurityError as sec_exc:
+                        raise ToolExecutionError(str(sec_exc)) from sec_exc
+
+                    if approved_via_modal and approved_scope in ("conversation", "global"):
+                        norm_cmd = normalize_command(cmd)
+                        if norm_cmd:
+                            active_whitelist.add(norm_cmd)
+                        if on_command_whitelist_add is not None:
+                            await on_command_whitelist_add(norm_cmd, approved_scope)
 
                     await emit(
                         {
