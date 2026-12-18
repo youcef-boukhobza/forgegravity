@@ -16,6 +16,7 @@ const stripMonacoCdnFallback = () => ({
 export default defineConfig({
   plugins: [react(), tailwindcss(), stripMonacoCdnFallback()],
   test: {
+    globals: true,
     environment: "jsdom",
     setupFiles: "./src/test/setup.ts",
     exclude: ["e2e/**", "node_modules/**", "dist/**"],

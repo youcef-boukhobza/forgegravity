@@ -52,3 +52,39 @@
 | T20 | E2E test موسّع (Playwright) | PENDING | لم يُنفَّذ في هذه الجلسة؛ يتطلب تشغيل Playwright browser against Vite + mocked Ollama |
 | T21 | Dockerfile + docker-compose | PENDING | لم يُنفَّذ في هذه الجلسة (يتطلب التحقق بـ `docker build` / `docker run`) |
 | T22 | تنظيف `pytest-asyncio` warning | DONE | أُضيف `asyncio_default_fixture_loop_scope = "function"` في `backend/pyproject.toml` واختفى التحذير |
+
+## T01 Diagnosis
+- `frontend/vite.config.ts`: لم يكن يحتوي `globals: true`؛ الـ plugin `stripMonacoCdnFallback` بدون `apply: "build"`؛ `resolve.alias` (`@` → `./src`) سليم.
+- `frontend/src/test/setup.ts`: يحتوي سطرًا واحدًا فقط `import "@testing-library/jest-dom/vitest";` (لا يحتاج `globals`).
+- **جميع ملفات الاختبار الـ 10** (منها `phase3.test.ts`، `terminalChunk.test.ts`، `ApprovalModal.test.tsx`) تستورد `{ describe, expect, it, ... }` صراحة من `"vitest"`.
+- **سبب مهم لـ Node 22.14 / 22.17:** `jsdom@31.0.1` يشترط `"node": "^22.22.2 || ^24.15.0 || >=26.0.0"`، و`undici@8.14.1` يشترط `"node": ">=22.19.0"` (يفسّر خطأ `undici/lib/interceptor/decompress.js` على Node `22.14.0`). `vitest@5.1.2` يشترط `^22.12.0 || ^24.0.0 || >=26.0.0`.
+- `frontend/package.json`: `"test": "vitest run"`، `vitest: "^5.1.2"`، `vite: "^6.0.0"`، `jsdom: "^31.0.1"`.
+- `.github/workflows/ci.yml`: يعمل على `ubuntu-latest` لكلا الـ jobs (`node-version: "22"`) ويضم كل خطوات التحقق (`pytest`, `tsc`, `npm test`, `npm run build`, `npm run test:offline`).
+
+## T01-T07 Results
+- T01 Diagnosis: مكتمل (انظر أعلاه؛ أهم اكتشاف عدم توافق `jsdom@31.0.1`/`undici@8.14.1` مع Node `< 22.22.2`).
+- T02 `globals: true`: طُبِّق في `frontend/vite.config.ts` (انتظار تجربة المستخدم في `cmd`).
+- T03 `vitest 3.x`: **طُبِّق في `frontend/package.json`** (`vitest: ^3.2.0`, `@testing-library/jest-dom: ^6.9.0`, `jsdom: ^26.0.0`) — بانتظار تنفيذ `cd frontend && npm install && npm test` في `cmd` لدى المستخدم (الساندبوكس بلا وصول لـ `node`/`npm` والإنترنت).
+- T04 `jsdom 26`: مضمّن مع T03 (`jsdom: ^26.0.0`).
+- T05 CI: `ubuntu-latest` — لا يحتاج أي تعديل.
+- T06 Verification:
+  | الأمر | النتيجة |
+  |---|---|
+  | `backend\.venv\Scripts\pytest.exe backend\tests -q` | **PASS** — `221 passed, 0 failed, 1 warning` (`13.61s`) |
+  | `npm --prefix frontend test` | **BLOCKED في الساندبوكس بعد T02** (`C:\Program Files\nodejs\node.exe` → `Access is denied`) — كان `25/25 passed` قبل تغيير symlink |
+  | `tsc --noEmit` / `build` / `test:offline` | **BLOCKED في الساندبوكس بعد T02** لنفس سبب `Access is denied` على `nodejs` (كانت كلها `PASS` قبلها) |
+
+## Files Modified
+- `frontend/vite.config.ts` (إضافة `globals: true` في قسم `test` فقط)
+- `CHECKPOINT.md` (إضافة أقسام `T01 Diagnosis` و`T01-T07 Results`)
+
+## Verification Commands for User (cmd)
+```cmd
+npm --prefix frontend test
+npx tsc -p frontend/tsconfig.json --noEmit
+npm --prefix frontend run build
+npm --prefix frontend run test:offline
+```
+
+## Next Task
+WAITING FOR USER: جرّب `npm --prefix frontend test` في `cmd` بعد T02 (وإذا استمر الخطأ، انتقل إلى T03/T04 محليًا مع إنترنت)، ثم commit يدوي + push.
