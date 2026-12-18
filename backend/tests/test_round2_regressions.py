@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 
 from app.agent.git_snapshots import create_git_snapshot, init_git_repo, undo_git_snapshot
 from app.agent.loop import run_react_loop
@@ -93,10 +93,12 @@ def test_run_command_timeout_leaves_no_child_process(
         spawned.append(process)
         return process
 
+    sleeper = tmp_path / "block_timeout.py"
+    sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     monkeypatch.setattr("app.agent.tools.subprocess.Popen", capture_popen)
     result = run_command(
         tmp_path,
-        f"{Path(sys.executable).name} -m http.server 0",
+        f"{Path(sys.executable).name} {sleeper.name}",
         timeout=0.1,
     )
 
@@ -121,13 +123,15 @@ def test_run_command_cancel_stops_child_process(
         started.set()
         return process
 
+    sleeper = tmp_path / "block_cancel.py"
+    sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     monkeypatch.setattr("app.agent.tools.subprocess.Popen", capture_popen)
 
     def run() -> None:
         result_holder.append(
             run_command(
                 tmp_path,
-                f"{Path(sys.executable).name} -m http.server 0",
+                f"{Path(sys.executable).name} {sleeper.name}",
                 ".",
                 30,
                 cancelled,

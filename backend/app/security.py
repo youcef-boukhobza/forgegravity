@@ -16,6 +16,17 @@ SESSION_TOKEN = secrets.token_urlsafe(32)
 
 _METACHAR_RE = re.compile(r"[;&|><`]|\$\(|\r|\n")
 _SHELL_EXPANSION_RE = re.compile(r"%[^%\r\n]+%|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}\r\n]+\}")
+_SAFE_NPM_SCRIPTS: frozenset[str] = frozenset({
+    "test",
+    "test:unit",
+    "test:e2e",
+    "test:offline",
+    "build",
+    "lint",
+    "typecheck",
+    "check",
+    "format:check",
+})
 
 _DENYLIST_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(sudo|runas)\b", re.I), "Privilege escalation is blocked."),
@@ -103,6 +114,19 @@ def validate_command(cmd: str) -> None:
         args = shlex.split(normalized, posix=True)
     except ValueError as exc:
         raise SecurityError("Command quoting is malformed.") from exc
+    if args:
+        program = Path(args[0].strip("\"'")).name.lower()
+        if program in ("npm", "npm.cmd"):
+            if len(args) >= 3 and args[1].lower() in ("run", "run-script"):
+                script = args[2]
+            elif len(args) >= 2:
+                script = args[1]
+            else:
+                raise SecurityError("npm run requires an explicit allowlisted script.")
+            if "*" in script:
+                raise SecurityError("Wildcard npm scripts are blocked.")
+            if script.lower() not in _SAFE_NPM_SCRIPTS:
+                raise SecurityError(f"npm run {script} requires approval (not in safe allowlist)")
     for arg in args[1:]:
         if arg.startswith("-"):
             continue

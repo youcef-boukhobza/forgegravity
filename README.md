@@ -54,9 +54,21 @@ Open `http://localhost:5173`.
 - **Reliability pass:** Ollama stream timeouts, cancellable commands, tool argument validation, per-chat WebSocket routing and reconnect handling.
 - **Premium UI:** Framer Motion transitions, reasoning display, per-chat state, responsive RTL-safe layouts and accessibility improvements.
 
-## Approval modes
+## Database Schema & Migrations
 
-- **Ask:** Every `create_file`, `edit_file`, `write_file`, and `run_command` call requires approval.
-- **Auto:** Smart approval applies; tainted turns require approval for write/command tools, and sensitive files/commands require review.
-- **YOLO:** Writes and commands execute without approval, except the project `.git` write guard always remains enforced.
+`backend/app/db.py:init_db()` is the single source of truth for the SQLite schema and lightweight additive column migrations (WAL mode, foreign keys enabled). Alembic has been removed to avoid dual migration drift.
+
+## Approval Modes
+
+| Mode | `smart_approval=True` | `smart_approval=False` | Notes |
+|---|---|---|---|
+| **Ask** | Always requests approval | Always requests approval | Ignores `smart_approval`; applies to `create_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, and `run_command`. |
+| **Auto** | Skips small diffs (`< 30` lines) & allowlisted safe commands | Auto-applies `edit_file`, requests approval for `run_command` and writes | Tainted turns and sensitive files/commands always require review. |
+| **YOLO** | Never requests approval | Never requests approval | `.git` write guard always remains enforced. |
+
+## Local lint setup (requires internet, one-time)
+```bash
+cd backend && pip install ruff
+cd frontend && npm install
+```
 # forgegravity

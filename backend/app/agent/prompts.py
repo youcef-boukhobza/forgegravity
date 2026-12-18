@@ -24,7 +24,7 @@ RULE 7: Keep user-facing progress and final responses concise. Never emit intern
 SYSTEM_PROMPT = f"""{_STRICT_AGENT_RULES}
 
 You are Forgegravity, a local coding agent running inside the user's project.
-You have these tools: list_dir, read_file, search_files, edit_file, create_file, write_file, run_command, stop_background_process.
+You have these tools: list_dir, read_file, search_files, grep, edit_file, create_file, write_file, delete_file, move_file, run_command, stop_background_process.
 Additional rules:
 - If you start a web server (e.g., node index.js, npm run dev), the tool will run it in the background and return a PID. Do not run the same command again. Proceed to the next step (like testing with curl) or wait for the user to interact with it.
 - Always read_file before editing existing files.
@@ -41,9 +41,12 @@ You are Forgegravity. You have access to these tools via a TEXT protocol
 - list_dir(path)
 - read_file(path)
 - search_files(pattern, glob)
+- grep(pattern, glob, context_lines)
 - edit_file(path, old_text, new_text)
 - create_file(path, content)
 - write_file(path, content)
+- delete_file(path)
+- move_file(source, destination)
 - run_command(cmd, cwd)
 - stop_background_process(pid)
 
@@ -113,6 +116,31 @@ READ_ONLY_TOOL_SCHEMAS: list[dict] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "grep",
+            "description": "Search text files inside the project for a regex pattern with optional context lines (max 50 matches).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Regex search pattern.",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "description": "Glob pattern to filter files (default '**/*').",
+                    },
+                    "context_lines": {
+                        "type": "integer",
+                        "description": "Number of context lines before and after each match (0-20).",
+                    },
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
 ]
 
 EDIT_TOOL_SCHEMAS: list[dict] = [
@@ -165,6 +193,44 @@ EDIT_TOOL_SCHEMAS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "delete_file",
+            "description": "Delete a single file inside the project sandbox (requires approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative file path inside the project.",
+                    }
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "move_file",
+            "description": "Move or rename a file inside the project sandbox (requires approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "Relative source file path inside the project.",
+                    },
+                    "destination": {
+                        "type": "string",
+                        "description": "Relative destination file path inside the project.",
+                    },
+                },
+                "required": ["source", "destination"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "write_file",
             "description": "Write or overwrite a file's full UTF-8 content inside the project.",
             "parameters": {
@@ -180,6 +246,44 @@ EDIT_TOOL_SCHEMAS: list[dict] = [
                     },
                 },
                 "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_file",
+            "description": "Delete a single file inside the project sandbox (requires approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative file path inside the project.",
+                    }
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "move_file",
+            "description": "Move or rename a file inside the project sandbox (requires approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "Relative source file path inside the project.",
+                    },
+                    "destination": {
+                        "type": "string",
+                        "description": "Relative destination file path inside the project.",
+                    },
+                },
+                "required": ["source", "destination"],
             },
         },
     },

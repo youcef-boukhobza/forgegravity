@@ -88,12 +88,14 @@ export interface EditorFileTab {
 
 export interface TerminalEntry {
   id: string;
+  callId?: string;
   cmd: string;
   cwd: string;
   stdout: string;
   stderr: string;
   returncode: number;
   background?: boolean;
+  streaming?: boolean;
   pid?: number;
   timestamp: string;
 }
@@ -231,6 +233,13 @@ interface AppStoreState {
   setActiveEditorPath: (path: string | null) => void;
   clearEditorFiles: () => void;
   setTerminalOpen: (open: boolean) => void;
+  appendTerminalChunk: (chunk: {
+    callId: string;
+    stream: "stdout" | "stderr";
+    data: string;
+    cmd?: string;
+    cwd?: string;
+  }) => void;
   addTerminalEntry: (entry: Omit<TerminalEntry, "id" | "timestamp">) => void;
   clearTerminal: () => void;
 
@@ -447,18 +456,66 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setActiveEditorPath: (activeEditorPath) => set({ activeEditorPath }),
     clearEditorFiles: () => set({ openEditorFiles: [], activeEditorPath: null }),
     setTerminalOpen: (terminalOpen) => set({ terminalOpen }),
+    appendTerminalChunk: ({ callId, stream, data, cmd, cwd }) =>
+      set((s) => {
+        const idx = s.terminalEntries.findIndex((e) => e.callId === callId);
+        if (idx >= 0) {
+          const next = [...s.terminalEntries];
+          const existing = next[idx];
+          next[idx] = {
+            ...existing,
+            streaming: true,
+            ...(stream === "stdout"
+              ? { stdout: existing.stdout + data }
+              : { stderr: existing.stderr + data }),
+          };
+          return { terminalOpen: true, terminalEntries: next };
+        }
+        return {
+          terminalOpen: true,
+          terminalEntries: [
+            ...s.terminalEntries.slice(-49),
+            {
+              id: `term_${Date.now()}_${Math.random()}`,
+              callId,
+              cmd: cmd ?? "",
+              cwd: cwd ?? ".",
+              stdout: stream === "stdout" ? data : "",
+              stderr: stream === "stderr" ? data : "",
+              returncode: -1,
+              streaming: true,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ],
+        };
+      }),
     addTerminalEntry: (entry) =>
-      set((s) => ({
-        terminalOpen: true,
-        terminalEntries: [
-          ...s.terminalEntries.slice(-49),
-          {
-            ...entry,
-            id: `term_${Date.now()}_${Math.random()}`,
-            timestamp: new Date().toLocaleTimeString(),
-          },
-        ],
-      })),
+      set((s) => {
+        if (entry.callId) {
+          const idx = s.terminalEntries.findIndex((e) => e.callId === entry.callId);
+          if (idx >= 0) {
+            const next = [...s.terminalEntries];
+            next[idx] = {
+              ...next[idx],
+              ...entry,
+              streaming: false,
+            };
+            return { terminalOpen: true, terminalEntries: next };
+          }
+        }
+        return {
+          terminalOpen: true,
+          terminalEntries: [
+            ...s.terminalEntries.slice(-49),
+            {
+              ...entry,
+              streaming: false,
+              id: `term_${Date.now()}_${Math.random()}`,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ],
+        };
+      }),
     clearTerminal: () => set({ terminalEntries: [] }),
 
     addUserMessage: (text, attachments) =>

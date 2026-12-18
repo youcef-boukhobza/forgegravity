@@ -106,6 +106,7 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             "context_length": str(settings.default_context_length),
             "approval_mode": "auto",
             "smart_approval": "true",
+            "command_timeout_seconds": str(settings.command_timeout_seconds),
             "theme": "dark",
             "font_size": "medium",
             "language": "ar",

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 
 from app.agent.git_snapshots import create_git_snapshot, init_git_repo
 from app.agent.loop import _estimate_tokens, _trim_context_messages, run_react_loop
@@ -82,18 +82,90 @@ class FakeProcess:
         return None
 
     def wait(self, timeout: float = 5.0) -> int:
-        if timeout == 0.25:
+        if timeout in (0.25, 0.5):
             raise subprocess.TimeoutExpired(cmd="node index.js", timeout=timeout)
         self.returncode = 0
         return 0
 
 
 def test_run_command_timeout_terminates_process(tmp_path: Path) -> None:
-    command = "python -m http.server 0"
-    result = run_command(tmp_path, command, timeout=0.1)
+    sleeper = tmp_path / "sleep_10.py"
+    sleeper.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+    result = run_command(tmp_path, f"python {sleeper.name}", timeout=0.1)
 
     assert result["timed_out"] is True
     assert "timed out" in result["message"]
+
+
+def test_run_command_non_server_times_out(tmp_path: Path) -> None:
+    sleeper = tmp_path / "sleep_10_non_server.py"
+    sleeper.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+    result = run_command(tmp_path, f"python {sleeper.name}", timeout=0.1)
+
+    assert result["timed_out"] is True
+    assert "timed out" in result["message"]
+
+
+def test_run_command_http_server_starts_in_background(tmp_path: Path) -> None:
+    result = run_command(tmp_path, "python -m http.server 0")
+    try:
+        assert result["background"] is True
+        assert result["pid"] > 0
+        assert result["returncode"] is None
+    finally:
+        if result.get("background") and result.get("pid"):
+            stop_background_process(result["pid"])
+
+
+def test_run_command_vite_starts_in_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = FakeProcess()
+    monkeypatch.setattr("app.agent.tools.subprocess.Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr("app.agent.tools._terminate_process_tree", lambda _process: None)
+
+    result = run_command(tmp_path, "vite")
+    try:
+        assert result["background"] is True
+        assert result["pid"] == process.pid
+    finally:
+        if result.get("background") and result.get("pid"):
+            stop_background_process(process.pid)
+
+
+def test_run_command_kills_child_processes(tmp_path: Path) -> None:
+    import psutil
+    import time
+
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "spawn_child.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    result = run_command(tmp_path, f"python {script.name}", timeout=0.5)
+    assert result["timed_out"] is True
+    assert pid_file.exists()
+    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and psutil.pid_exists(child_pid):
+        try:
+            if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.NoSuchProcess:
+            break
+        time.sleep(0.05)
+    still_alive = False
+    if psutil.pid_exists(child_pid):
+        try:
+            still_alive = psutil.Process(child_pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            still_alive = False
+    assert not still_alive
 
 
 def test_run_command_known_server_starts_in_background(

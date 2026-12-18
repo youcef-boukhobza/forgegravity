@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 
 from app.agent.git_snapshots import init_git_repo
 from app.agent.loop import (
@@ -73,13 +73,13 @@ class _SmallEditFakeOllama:
             yield {"message": {"content": "Applied small edit automatically."}}
 
 
-def test_smart_approval_skips_small_diff(tmp_path: Path) -> None:
+def test_smart_approval_ask_mode_always_requests(tmp_path: Path) -> None:
     assert count_diff_changed_lines("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n") == 2
     assert should_request_approval("edit_file", "ask", smart_approval=True, diff_lines=4) is True
     assert should_request_approval("edit_file", "auto", smart_approval=True, diff_lines=29) is False
     assert should_request_approval("edit_file", "ask", smart_approval=False, diff_lines=2) is True
 
-    # End-to-end loop check: small edit runs without triggering request_approval
+    # End-to-end loop check: ask mode always triggers request_approval even for small diffs
     (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
     init_git_repo(tmp_path)
 
@@ -141,6 +141,30 @@ class _SafeCommandFakeOllama:
             }
         else:
             yield {"message": {"content": "Command executed cleanly."}}
+
+
+@pytest.mark.parametrize(
+    ("tool", "mode", "smart", "diff_lines", "cmd", "expected"),
+    [
+        ("edit_file", "ask", True, 2, "", True),
+        ("edit_file", "ask", False, 2, "", True),
+        ("edit_file", "auto", True, 2, "", False),
+        ("edit_file", "auto", False, 2, "", False),
+        ("edit_file", "yolo", True, 2, "", False),
+        ("edit_file", "yolo", False, 2, "", False),
+        ("run_command", "auto", False, 0, "ls", True),
+        ("run_command", "auto", True, 0, "ls", False),
+    ],
+)
+def test_approval_mode_matrix(
+    tool: str, mode: str, smart: bool, diff_lines: int, cmd: str, expected: bool
+) -> None:
+    assert (
+        should_request_approval(
+            tool, mode, smart_approval=smart, diff_lines=diff_lines, cmd=cmd
+        )
+        is expected
+    )
 
 
 def test_smart_approval_skips_safe_command(tmp_path: Path) -> None:

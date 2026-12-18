@@ -9,6 +9,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,15 +31,29 @@ _OLLAMA_CLIENTS: dict[str, OllamaClient] = {}
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
     default_proj = os.environ.get("FORGEGRAVITY_DEFAULT_PROJECT")
     init_db(default_project_path=Path(default_proj) if default_proj else Path.cwd())
+    with Session(get_engine()) as session:
+        default_ollama_url = get_setting(session, "ollama_url", app_settings.default_ollama_url).rstrip("/")
+    singleton = OllamaClient(host=default_ollama_url)
+    app_instance.state.ollama_client = singleton
+    app_instance.state.ollama_clients = _OLLAMA_CLIENTS
+    _OLLAMA_CLIENTS[default_ollama_url] = singleton
     try:
         yield
     finally:
         kill_all_background_processes()
+        closed_ids: set[int] = set()
+        current_singleton = getattr(app_instance.state, "ollama_client", None)
+        if current_singleton is not None:
+            closed_ids.add(id(current_singleton))
+            await current_singleton.aclose()
+            app_instance.state.ollama_client = None
         for client in list(_OLLAMA_CLIENTS.values()):
-            await client.aclose()
+            if id(client) not in closed_ids:
+                closed_ids.add(id(client))
+                await client.aclose()
         _OLLAMA_CLIENTS.clear()
 
 
@@ -46,7 +61,17 @@ app = FastAPI(title="Forgegravity API", version="0.1.0", lifespan=lifespan)
 SESSION_TOKEN = getattr(app.state, "session_token", None) or SECURITY_SESSION_TOKEN
 app.state.session_token = SESSION_TOKEN
 
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
+ALLOWED_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+
+
+def _extract_hostname(host_header: str) -> str:
+    try:
+        parsed = urlparse(f"//{host_header.strip()}")
+    except ValueError:
+        return ""
+    return (parsed.hostname or "").lower()
+
+
 ALLOWED_ORIGINS = {
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -59,16 +84,14 @@ ALLOWED_ORIGINS = {
 
 @app.middleware("http")
 async def release_security_middleware(request: Request, call_next):
-    host_header = (request.headers.get("host") or "").strip()
-    hostname = host_header.rsplit(":", 1)[0].strip("[]")
-    if hostname not in LOCAL_HOSTS:
+    hostname = _extract_hostname(request.headers.get("host") or "")
+    if hostname not in ALLOWED_HOSTNAMES:
         return Response("Invalid Host", status_code=403)
 
-    if request.method != "GET" and request.url.path.startswith("/api"):
-        if hostname != "testserver":
-            supplied = request.headers.get("x-forgegravity-token") or request.query_params.get("token")
-            if supplied != app.state.session_token:
-                return Response("Missing or invalid session token", status_code=403)
+    if request.url.path.startswith("/api") and request.url.path not in {"/api/health", "/api/bootstrap"}:
+        supplied = request.headers.get("x-forgegravity-token") or request.query_params.get("token")
+        if supplied != app.state.session_token:
+            return Response("Missing or invalid session token", status_code=403)
 
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -107,19 +130,33 @@ class WsIncomingModel(BaseModel):
     payload: Any = None
 
 
+async def emit_ws_json(
+    websocket: WebSocket,
+    send_lock: asyncio.Lock,
+    payload: dict[str, Any],
+) -> bool:
+    if getattr(websocket.client_state, "name", "") == "DISCONNECTED":
+        return False
+    try:
+        async with send_lock:
+            await websocket.send_json(payload)
+        return True
+    except (WebSocketDisconnect, RuntimeError):
+        return False
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     origin = websocket.headers.get("origin")
     if origin and origin not in ALLOWED_ORIGINS:
         await websocket.close(code=1008, reason="Invalid Origin")
         return
-    host_header = websocket.headers.get("host") or ""
-    hostname = host_header.rsplit(":", 1)[0].strip("[]")
-    if hostname not in LOCAL_HOSTS:
+    hostname = _extract_hostname(websocket.headers.get("host") or "")
+    if hostname not in ALLOWED_HOSTNAMES:
         await websocket.close(code=1008, reason="Invalid Host")
         return
     token = websocket.query_params.get("token") or websocket.headers.get("x-forgegravity-token")
-    if hostname != "testserver" and token != app.state.session_token:
+    if token != app.state.session_token:
         await websocket.close(code=1008, reason="Missing or invalid session token")
         return
     await websocket.accept()
@@ -129,14 +166,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     connection_chat_id: int | None = None
 
     async def emit(payload: dict[str, Any]) -> bool:
-        if getattr(websocket.client_state, "name", "") == "DISCONNECTED":
-            return False
-        try:
-            async with send_lock:
-                await websocket.send_json(payload)
-            return True
-        except (WebSocketDisconnect, RuntimeError):
-            return
+        return await emit_ws_json(websocket, send_lock, payload)
 
     async def handle_send_message(data: dict[str, Any]) -> None:
         nonlocal connection_chat_id
@@ -243,6 +273,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             context_length = int(get_setting(session, "context_length", "32768"))
             approval_mode = get_setting(session, "approval_mode", "auto")
             smart_approval = get_setting(session, "smart_approval", "true") == "true"
+            try:
+                command_timeout_seconds = float(
+                    get_setting(session, "command_timeout_seconds", str(app_settings.command_timeout_seconds))
+                    or app_settings.command_timeout_seconds
+                )
+            except ValueError:
+                command_timeout_seconds = float(app_settings.command_timeout_seconds)
             cached_model = session.get(ModelCache, model)
             cached_supports_tools: bool | None = (
                 bool(cached_model.supports_tools) if cached_model is not None else None
@@ -338,13 +375,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         active_tasks[chat_id] = (setup_task, cancel_event)
         connection_chat_id = chat_id
 
+        normalized_ollama_url = ollama_url.rstrip("/")
         if isinstance(OllamaClient, type):
-            client = _OLLAMA_CLIENTS.get(ollama_url)
+            client = _OLLAMA_CLIENTS.get(normalized_ollama_url)
             if client is None:
-                client = OllamaClient(host=ollama_url)
-                _OLLAMA_CLIENTS[ollama_url] = client
+                client = OllamaClient(host=normalized_ollama_url)
+                _OLLAMA_CLIENTS[normalized_ollama_url] = client
         else:
-            client = OllamaClient(host=ollama_url)
+            client = OllamaClient(host=normalized_ollama_url)
         if cached_supports_tools is None:
             try:
                 supports_native_tools = await client.check_model_supports_tools(model)
@@ -440,7 +478,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                             wl_session.commit()
 
         async def _run() -> None:
-            def persist_generated(msg: dict[str, Any]) -> None:
+            async def persist_generated(msg: dict[str, Any]) -> None:
                 def save() -> None:
                     with Session(get_engine()) as save_session:
                         save_session.add(
@@ -458,7 +496,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         )
                         save_session.commit()
                 try:
-                    asyncio.get_running_loop().create_task(asyncio.to_thread(save))
+                    await asyncio.to_thread(save)
                 except RuntimeError:
                     save()
 
@@ -484,6 +522,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     on_command_whitelist_add=on_command_whitelist_add,
                     enable_tools=not general_chat,
                     persist_message=persist_generated,
+                    command_timeout_seconds=command_timeout_seconds,
                 )
                 with Session(get_engine()) as save_session:
                     db_chat = save_session.get(Chat, chat_id)

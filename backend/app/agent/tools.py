@@ -14,7 +14,7 @@ import tempfile
 import time
 import fnmatch
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.agent.prompts import AGENT_TOOL_SCHEMAS, FALLBACK_TOOL_SYSTEM_PROMPT
 from app.config import settings
@@ -32,17 +32,24 @@ _IGNORED_DIRS = {
     ".next",
 }
 _MAX_COMMAND_OUTPUT_BYTES = 16_000
-_SERVER_COMMAND = re.compile(
-    r"^\s*(?:"
-    r"node(?:\.exe)?(?:\s|$)|"
-    r"npm(?:\.cmd)?\s+run\s+dev(?:\s|$)|"
-    r"npm(?:\.cmd)?\s+start(?:\s|$)|"
-    r"uvicorn(?:\s|$)|"
-    r"flask\s+run(?:\s|$)|"
-    r"python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+manage\.py\s+runserver(?:\s|$)"
-    r")",
-    re.IGNORECASE,
-)
+_SERVER_COMMAND_PATTERNS = [
+    re.compile(r"\bnode(?:\.exe)?(?:\s|$)", re.IGNORECASE),
+    re.compile(r"\bpython(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+http\.server\b", re.IGNORECASE),
+    re.compile(r"\bpython(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+flask\b", re.IGNORECASE),
+    re.compile(r"\bpython(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+uvicorn\b", re.IGNORECASE),
+    re.compile(r"\bflask\s+run\b", re.IGNORECASE),
+    re.compile(r"\buvicorn\b", re.IGNORECASE),
+    re.compile(r"\bgunicorn\b", re.IGNORECASE),
+    re.compile(r"\brails\s+[sS]erver?\b"),
+    re.compile(r"\bmanage\.py\s+runserver\b", re.IGNORECASE),
+    re.compile(r"\bnpm(?:\.cmd)?\s+run\s+(dev|serve|start)\b", re.IGNORECASE),
+    re.compile(r"\bnpm(?:\.cmd)?\s+(start|dev)\b", re.IGNORECASE),
+    re.compile(r"\bvite\b", re.IGNORECASE),
+    re.compile(r"\bnext\s+dev\b", re.IGNORECASE),
+    re.compile(r"\bnuxt\s+dev\b", re.IGNORECASE),
+    re.compile(r"\bng\s+serve\b", re.IGNORECASE),
+    re.compile(r"\bdocker\s+compose\s+up\b", re.IGNORECASE),
+]
 _BACKGROUND_PROCESSES: dict[int, subprocess.Popen] = {}
 _BACKGROUND_PROCESSES_LOCK = threading.Lock()
 
@@ -412,7 +419,7 @@ def write_file(
 
 def delete_file(project_root: Path, path: str) -> dict[str, Any]:
     """Delete one contained file after approval is handled by the caller."""
-    target = resolve_project_path(project_root, path)
+    target = resolve_project_path(project_root, path, for_write=True)
     if not target.exists():
         raise ToolExecutionError(f"File does not exist: {path!r}")
     if not target.is_file():
@@ -423,8 +430,8 @@ def delete_file(project_root: Path, path: str) -> dict[str, Any]:
 
 def move_file(project_root: Path, source: str, destination: str) -> dict[str, Any]:
     """Move or rename a contained file."""
-    source_target = resolve_project_path(project_root, source)
-    dest_target = resolve_project_path(project_root, destination)
+    source_target = resolve_project_path(project_root, source, for_write=True)
+    dest_target = resolve_project_path(project_root, destination, for_write=True)
     if not source_target.exists() or not source_target.is_file():
         raise ToolExecutionError(f"Source file does not exist: {source!r}")
     if dest_target.exists():
@@ -502,8 +509,9 @@ def run_command(
     project_root: Path,
     cmd: str,
     cwd: str = ".",
-    timeout: float = 60.0,
+    timeout: float | None = None,
     cancel_event: Any | None = None,
+    on_chunk: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """Run a project command via argv, leaving only known servers in background."""
     try:
@@ -545,17 +553,24 @@ def run_command(
     except OSError as exc:
         raise ToolExecutionError(f"Could not start command {cmd!r}: {exc}") from exc
 
-    output, output_lock, readers = _start_output_readers(proc)
-    if _is_known_server_command(cmd):
+    output, output_lock, readers = _start_output_readers(proc, on_chunk=on_chunk)
+    if _is_server_command(cmd):
         try:
-            proc.wait(timeout=0.25)
+            proc.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
             _register_background_process(proc)
             return _background_process_result(cmd, cwd, proc, output, output_lock)
         _join_output_readers(readers)
-        return _command_result(cmd, cwd, proc, output, output_lock)
+        res = _command_result(cmd, cwd, proc, output, output_lock)
+        res["background"] = False
+        return res
 
-    effective_timeout = min(float(timeout), float(settings.command_timeout_seconds))
+    requested_timeout = (
+        float(timeout)
+        if timeout is not None
+        else float(settings.command_timeout_seconds)
+    )
+    effective_timeout = min(requested_timeout, 600.0)
     deadline = time.monotonic() + effective_timeout
     cancelled = False
     timed_out = False
@@ -587,20 +602,40 @@ def run_command(
 
 def _start_output_readers(
     proc: subprocess.Popen,
+    on_chunk: Callable[[str, str], None] | None = None,
 ) -> tuple[dict[str, bytearray], threading.Lock, list[threading.Thread]]:
     output = {"stdout": bytearray(), "stderr": bytearray()}
     output_lock = threading.Lock()
     readers: list[threading.Thread] = []
 
     def drain(name: str, stream: Any) -> None:
+        pending = bytearray()
+        last_flush = time.monotonic()
+
+        def flush_pending() -> None:
+            nonlocal last_flush
+            if on_chunk is not None and pending:
+                text = bytes(pending).decode("utf-8", errors="replace")
+                pending.clear()
+                last_flush = time.monotonic()
+                try:
+                    on_chunk(name, text)
+                except Exception:
+                    pass
+
         while True:
             chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
             if not chunk:
+                flush_pending()
                 return
             with output_lock:
                 remaining = _MAX_COMMAND_OUTPUT_BYTES - len(output[name])
                 if remaining > 0:
                     output[name].extend(chunk[:remaining])
+            if on_chunk is not None:
+                pending.extend(chunk)
+                if len(pending) >= 4096 or (time.monotonic() - last_flush) >= 0.1:
+                    flush_pending()
 
     for name in ("stdout", "stderr"):
         stream = getattr(proc, name)
@@ -644,8 +679,11 @@ def _command_result(
     }
 
 
-def _is_known_server_command(cmd: str) -> bool:
-    return bool(_SERVER_COMMAND.match(cmd))
+def _is_server_command(cmd: str) -> bool:
+    return any(p.search(cmd) for p in _SERVER_COMMAND_PATTERNS)
+
+
+_is_known_server_command = _is_server_command
 
 
 def _register_background_process(proc: subprocess.Popen) -> None:
@@ -679,6 +717,36 @@ def _background_process_result(
 
 def _terminate_process_tree(proc: subprocess.Popen) -> None:
     if os.name == "nt":
+        try:
+            import psutil
+
+            try:
+                parent = psutil.Process(proc.pid)
+                children = parent.children(recursive=True)
+                targets = [*children, parent]
+                for target in targets:
+                    try:
+                        target.terminate()
+                    except psutil.NoSuchProcess:
+                        pass
+                _gone, alive = psutil.wait_procs(targets, timeout=5)
+                for target in alive:
+                    try:
+                        target.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                if alive:
+                    psutil.wait_procs(alive, timeout=5)
+                if proc.poll() is None:
+                    proc.wait(timeout=5)
+                return
+            except psutil.NoSuchProcess:
+                if proc.poll() is None:
+                    proc.wait(timeout=5)
+                return
+        except Exception:
+            pass
+
         result = subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
             capture_output=True,
@@ -802,6 +870,13 @@ def execute_read_only_tool(project_root: Path, name: str, args: dict[str, Any]) 
                 project_root,
                 str(args["pattern"]),
                 str(args.get("glob", "**/*")),
+            )
+        if name == "grep":
+            return grep(
+                project_root,
+                str(args["pattern"]),
+                str(args.get("glob", "**/*")),
+                int(args.get("context_lines", 0)),
             )
     except (SecurityError, KeyError, TypeError) as exc:
         raise ToolExecutionError(str(exc)) from exc

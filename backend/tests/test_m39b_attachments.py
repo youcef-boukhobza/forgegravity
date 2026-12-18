@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 from sqlmodel import Session, select
 
 from app.agent.loop import run_react_loop

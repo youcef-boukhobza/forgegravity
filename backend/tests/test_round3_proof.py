@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 from fastapi import WebSocketDisconnect
 from sqlmodel import Session, select
 
@@ -104,11 +104,13 @@ def test_timeout_kills_spawned_process_and_cleans_up_after_failure(
         spawned.append(process)
         return process
 
+    sleeper = tmp_path / "block_proof.py"
+    sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     monkeypatch.setattr("app.agent.tools.subprocess.Popen", capture_popen)
     try:
         result = run_command(
             tmp_path,
-            f"{Path(sys.executable).name} -m http.server 0",
+            f"{Path(sys.executable).name} {sleeper.name}",
             timeout=0.1,
         )
         assert result["timed_out"] is True
@@ -543,12 +545,6 @@ def test_websocket_persists_thinking_fields_through_messages_api(
                 pass
 
         response = test_client.get(f"/api/chats/{chat_id}/messages")
-        for _ in range(20):
-            assistant_rows = [row for row in response.json() if row["role"] == "assistant"]
-            if assistant_rows and assistant_rows[0].get("thinking"):
-                break
-            time.sleep(0.02)
-            response = test_client.get(f"/api/chats/{chat_id}/messages")
 
     assert response.status_code == 200
     assistant = next(row for row in response.json() if row["role"] == "assistant")
@@ -659,7 +655,7 @@ def test_websocket_endpoint_waits_for_orphan_agent_and_approval_cleanup(
     captured: dict[str, Any] = {}
 
     class FakeWebSocket:
-        headers = {"host": "testserver"}
+        headers = {"host": "127.0.0.1:8000", "x-forgegravity-token": app.state.session_token}
         query_params: dict[str, str] = {}
 
         def __init__(self) -> None:

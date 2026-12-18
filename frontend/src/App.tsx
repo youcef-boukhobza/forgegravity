@@ -34,6 +34,7 @@ function ForgeAppShell() {
   const {
     onboardingCompleted,
     language,
+    theme,
     setConfig,
     setLanguage,
     setTheme,
@@ -55,6 +56,7 @@ function ForgeAppShell() {
     setActiveCommandApproval,
     setAgentStatus,
     openEditorFile,
+    appendTerminalChunk,
     addTerminalEntry,
     setPinnedFiles,
     clearMessages,
@@ -74,6 +76,7 @@ function ForgeAppShell() {
     useShallow((s) => ({
       onboardingCompleted: s.onboardingCompleted,
       language: s.language,
+      theme: s.theme,
       setConfig: s.setConfig,
       setLanguage: s.setLanguage,
       setTheme: s.setTheme,
@@ -95,6 +98,7 @@ function ForgeAppShell() {
       setActiveCommandApproval: s.setActiveCommandApproval,
       setAgentStatus: s.setAgentStatus,
       openEditorFile: s.openEditorFile,
+      appendTerminalChunk: s.appendTerminalChunk,
       addTerminalEntry: s.addTerminalEntry,
       setPinnedFiles: s.setPinnedFiles,
       clearMessages: s.clearMessages,
@@ -485,9 +489,20 @@ function ForgeAppShell() {
         case "agent_status":
           setAgentStatus(evt.status, evt.detail ?? null);
           break;
+        case "terminal_chunk":
+          setAgentStatus("running_command", evt.cmd ?? null);
+          appendTerminalChunk({
+            callId: evt.call_id,
+            stream: evt.stream,
+            data: evt.data,
+            cmd: evt.cmd,
+            cwd: evt.cwd,
+          });
+          break;
         case "terminal_output":
           setAgentStatus("running_command", evt.cmd);
           addTerminalEntry({
+            callId: evt.call_id,
             cmd: evt.cmd,
             cwd: evt.cwd ?? ".",
             stdout: evt.stdout,
@@ -553,6 +568,7 @@ function ForgeAppShell() {
     setActiveCommandApproval,
     setAgentStatus,
     openEditorFile,
+    appendTerminalChunk,
     addTerminalEntry,
     setProjectFiles,
     setChats,
@@ -611,10 +627,13 @@ function ForgeAppShell() {
       )}
 
       <Toaster
-        theme="dark"
+        theme={theme}
         position={language === "ar" ? "top-left" : "top-right"}
         toastOptions={{
-          className: "glass-elevated !text-[#E8EAED] !border-white/15",
+          className:
+            theme === "light"
+              ? "border border-black/10 bg-white/95 text-[#111827] shadow-lg"
+              : "glass-elevated !text-[#E8EAED] !border-white/15",
         }}
       />
     </div>

@@ -2,7 +2,7 @@ export type WsIncomingEvent =
   | { type: "pong"; echo?: unknown }
   | { type: "echo"; payload?: unknown }
   | { type: "token"; chat_id: number; delta: string }
-  | { type: "terminal_chunk"; chat_id: number; call_id: string; stream: "stdout" | "stderr"; data: string }
+  | { type: "terminal_chunk"; chat_id: number; call_id: string; cmd?: string; cwd?: string; stream: "stdout" | "stderr"; data: string }
   | { type: "thinking_delta"; chat_id: number; delta: string }
   | { type: "thinking_done"; chat_id: number; duration_ms: number }
   | { type: "approval_expired"; chat_id: number; request_id: string }
@@ -43,6 +43,7 @@ export type WsIncomingEvent =
   | {
       type: "terminal_output";
       chat_id: number;
+      call_id?: string;
       cmd: string;
       cwd?: string;
       stdout: string;

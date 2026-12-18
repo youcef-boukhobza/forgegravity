@@ -26,7 +26,8 @@ for (const file of await walk(dist)) {
   if (!/\.(js|css|html|json|txt)$/.test(file)) continue;
   const content = await readFile(file, "utf8");
   for (const host of forbiddenHosts) {
-    const urlPattern = new RegExp(`https?:\\\\/\\\\/[^\\s"'<>]*${host}[^\\s"'<>]*`, "i");
+    const escapedHost = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const urlPattern = new RegExp(`https?:(?:\\\\/|/){2}[^\\s"'<>]*${escapedHost}[^\\s"'<>]*`, "i");
     const match = content.match(urlPattern);
     if (match) offenders.push(`${file}: ${match[0]}`);
   }

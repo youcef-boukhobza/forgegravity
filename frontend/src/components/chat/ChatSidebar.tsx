@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArchiveRestore,
   CheckSquare,
   FolderTree,
   MessageSquare,
@@ -499,6 +500,30 @@ export function ChatSidebar() {
                               </p>
                             </div>
                           </button>
+
+                          {chat.compressed_backup && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.uncompressChat(chat.id);
+                                  const refreshed = await api.listChats(activeProject?.id ?? null);
+                                  setChats(refreshed);
+                                  if (activeChatId === chat.id) {
+                                    const msgs = await api.getChatMessages(chat.id);
+                                    setMessages(hydrateMessages(msgs));
+                                  }
+                                } catch (err) {
+                                  toast.error(err instanceof Error ? err.message : t("errors.generic"));
+                                }
+                              }}
+                              aria-label="Restore compressed messages"
+                              title="Restore compressed messages"
+                              className="shrink-0 cursor-pointer rounded-lg p-1 text-[#60A5FA] transition hover:bg-[#60A5FA]/15"
+                            >
+                              <ArchiveRestore className="h-3.5 w-3.5" />
+                            </button>
+                          )}
 
                           <button
                             type="button"

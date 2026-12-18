@@ -3,8 +3,18 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 
+const stripMonacoCdnFallback = () => ({
+  name: "strip-monaco-cdn-fallback",
+  transform(code: string, id: string) {
+    if (id.includes("@monaco-editor") && id.includes("loader") && code.includes("cdn.jsdelivr.net")) {
+      return code.replace(/https:\/\/cdn\.jsdelivr\.net\/npm\/monaco-editor@[^'"]+/g, "");
+    }
+    return null;
+  },
+});
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), stripMonacoCdnFallback()],
   test: {
     environment: "jsdom",
     setupFiles: "./src/test/setup.ts",

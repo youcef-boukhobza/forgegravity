@@ -96,6 +96,7 @@ export interface ChatSummary {
   project_id: number | null;
   title: string;
   model: string | null;
+  compressed_backup?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -133,7 +134,8 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   let sessionToken = sessionStorage.getItem("forgegravity_session_token");
-  if (!sessionToken && ["POST", "PATCH", "PUT", "DELETE"].includes((init?.method || "GET").toUpperCase())) {
+  const isPublicEndpoint = url === "/api/health" || url === "/api/bootstrap";
+  if (!sessionToken && !isPublicEndpoint) {
     try {
       const bootstrap = await fetch("/api/bootstrap", { credentials: "same-origin" });
       if (bootstrap.ok) {
@@ -277,6 +279,11 @@ export const api = {
   compressChat: (chatId: number) =>
     apiFetch<{ ok: boolean; compressed: boolean; summary: string; message_count: number }>(
       `/api/chats/${chatId}/compress`,
+      { method: "POST" }
+    ),
+  uncompressChat: (chatId: number) =>
+    apiFetch<{ ok: boolean; uncompressed: boolean; message_count: number }>(
+      `/api/chats/${chatId}/uncompress`,
       { method: "POST" }
     ),
   undoChatSnapshot: (chatId: number, sha: string) =>
