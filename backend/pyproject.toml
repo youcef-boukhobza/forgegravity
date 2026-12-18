@@ -27,6 +27,7 @@ dev = [
 ]
 hardware-amd = ["amdsmi>=6.0.0"]
 packaging = ["pyinstaller>=6.0"]
+desktop = ["pywebview>=5.3", "pythonnet>=3.0"]
 
 [project.scripts]
 forgegravity = "app.cli:main"

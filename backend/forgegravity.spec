@@ -20,6 +20,11 @@ datas = [
     (str(frontend_dist), "frontend/dist"),
 ]
 datas += collect_data_files("certifi")
+for _pkg in ("webview", "pythonnet", "clr_loader"):
+    try:
+        datas += collect_data_files(_pkg)
+    except Exception:
+        pass
 
 hiddenimports = [
     # Forgegravity app modules
@@ -77,6 +82,19 @@ hiddenimports = [
     "dotenv",
     "click",
     "colorama",
+    # Desktop window (pywebview + Edge WebView2 / pythonnet)
+    "webview",
+    "webview.util",
+    "webview.platforms.edgechromium",
+    "webview.platforms.winforms",
+    "webview.platforms.cef",
+    "webview.platforms.gtk",
+    "webview.platforms.qt",
+    "clr",
+    "clr_loader",
+    "pythonnet",
+    "bottle",
+    "proxy_tools",
 ]
 
 a = Analysis(

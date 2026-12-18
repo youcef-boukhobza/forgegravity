@@ -40,6 +40,14 @@ if (Test-Path $venvPyInstaller) {
     $pyInstaller = $cmd.Source
 }
 
+$venvPython = Join-Path $backendDir ".venv\Scripts\python.exe"
+if (Test-Path $venvPython) {
+    & $venvPython -c "import webview" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "pywebview is not installed in backend/.venv (desktop window will fall back to browser). Install with: uv pip install --python backend/.venv/Scripts/python.exe pywebview pythonnet"
+    }
+}
+
 Write-Host "Using PyInstaller: $pyInstaller"
 Push-Location $backendDir
 try {

@@ -82,7 +82,7 @@ html[data-theme="light"] #root {
 }
 
 html[data-theme="light"] .glass-surface {
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.90);
   border-color: rgba(15, 23, 42, 0.12);
   color: #111827;
   box-shadow:
@@ -91,8 +91,12 @@ html[data-theme="light"] .glass-surface {
     0 0 0 1px rgba(15, 23, 42, 0.06);
 }
 
+html[data-theme="light"] button.glass-surface {
+  background: rgba(255, 255, 255, 0.72);
+}
+
 html[data-theme="light"] .glass-elevated {
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.95);
   border-color: rgba(15, 23, 42, 0.14);
   color: #111827;
   box-shadow:
@@ -129,16 +133,16 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(8, 9, 15, 0.72);
+  background: rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
 
 /* Unified Glassmorphism Design System */
 .glass-surface {
-  background: rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  background: rgba(23, 23, 23, 0.90);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 16px;
   box-shadow:
@@ -147,10 +151,18 @@ dialog::backdrop {
     0 0 0 1px rgba(0, 0, 0, 0.4);
 }
 
+button.glass-surface {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+button.glass-surface:hover {
+  background: rgba(255, 255, 255, 0.10);
+}
+
 .glass-elevated {
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  background: rgba(23, 23, 23, 0.95);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px;
   box-shadow:

@@ -49,19 +49,37 @@ export function ProjectSwitcher() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [pathInput, setPathInput] = useState("");
-  const [pickedFolderHint, setPickedFolderHint] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [initializingGit, setInitializingGit] = useState(false);
+  const [hasPywebview, setHasPywebview] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.pywebview?.api?.pick_folder === "function"
+  );
 
   const openDialogRef = useRef<HTMLDialogElement>(null);
   const gitDialogRef = useRef<HTMLDialogElement>(null);
-  const folderPickerRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      setHasPywebview(
+        typeof window !== "undefined" &&
+          typeof window.pywebview?.api?.pick_folder === "function"
+      );
+    };
+    sync();
+    window.addEventListener("pywebviewready", sync);
+    return () => window.removeEventListener("pywebviewready", sync);
+  }, []);
 
   useEffect(() => {
     const dialog = openDialogRef.current;
     if (!dialog) return;
     if (openProjectModalOpen) {
-      setPickedFolderHint(null);
+      setHasPywebview(
+        typeof window !== "undefined" &&
+          typeof window.pywebview?.api?.pick_folder === "function"
+      );
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
@@ -154,13 +172,12 @@ export function ProjectSwitcher() {
     }
   };
 
-  const handleOpenProjectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = pathInput.trim();
-    if (!target || opening) return;
+  const openProjectByPath = async (target: string) => {
+    const cleaned = target.trim();
+    if (!cleaned || opening) return;
     setOpening(true);
     try {
-      const opened = await api.openProject(target);
+      const opened = await api.openProject(cleaned);
       setOpenProjectModalOpen(false);
       setPathInput("");
       await activateProject(opened, true);
@@ -171,16 +188,22 @@ export function ProjectSwitcher() {
     }
   };
 
-  const handleFolderPickerChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || "";
-    const topFolder = rel.split("/")[0] || file.name;
-    setPickedFolderHint(topFolder);
-    const maybeNativePath = (file as File & { path?: string }).path;
-    if (maybeNativePath) {
-      const idx = maybeNativePath.lastIndexOf(topFolder);
-      setPathInput(idx >= 0 ? maybeNativePath.slice(0, idx + topFolder.length) : maybeNativePath);
+  const handleOpenProjectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await openProjectByPath(pathInput);
+  };
+
+  const handleBrowseFolder = async () => {
+    const pickFolder = window.pywebview?.api?.pick_folder;
+    if (!pickFolder) return;
+    try {
+      const selectedPath = await pickFolder();
+      if (selectedPath && selectedPath.trim()) {
+        setPathInput(selectedPath);
+        await openProjectByPath(selectedPath);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("errors.generic"));
     }
   };
 
@@ -340,7 +363,11 @@ export function ProjectSwitcher() {
                   <h1 id="open-project-title" className="text-[16px] font-semibold text-white">
                     {t("projects.open_dialog_title")}
                   </h1>
-                  <p className="text-[12.5px] text-[#9CA3AF]">{t("projects.open_dialog_desc")}</p>
+                  <p className="text-[12.5px] text-[#9CA3AF]">
+                    {hasPywebview
+                      ? t("projects.open_dialog_desc_desktop")
+                      : t("projects.open_dialog_desc")}
+                  </p>
                 </div>
               </div>
               <GlassButton
@@ -364,47 +391,30 @@ export function ProjectSwitcher() {
                   autoFocus
                   className="h-10 min-w-0 flex-1 rounded-xl border border-white/15 bg-white/[0.04] px-3 font-mono text-[12.5px] text-white outline-none focus:border-[#FF7A45]"
                 />
-                <GlassButton
-                  type="button"
-                  variant="glass"
-                  size="sm"
-                  onClick={() => void handlePastePath()}
-                  title={t("projects.paste_path")}
-                >
-                  <ClipboardPaste className="h-4 w-4 text-[#FF9E6E]" />
-                  <span>{t("projects.paste_path")}</span>
-                </GlassButton>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={folderPickerRef}
-                  type="file"
-                  className="hidden"
-                  // @ts-expect-error webkitdirectory is standard in Chromium/WebKit browsers
-                  webkitdirectory=""
-                  directory=""
-                  onChange={handleFolderPickerChange}
-                />
-                <GlassButton
-                  type="button"
-                  variant="glass"
-                  size="sm"
-                  onClick={() => folderPickerRef.current?.click()}
-                >
-                  <Folder className="h-4 w-4 text-[#FF9E6E]" />
-                  <span>{t("projects.browse_folder")}</span>
-                </GlassButton>
-                {pickedFolderHint && (
-                  <span className="text-[11.5px] text-[#FCD34D]">
-                    {t("projects.folder_hint", { name: pickedFolderHint })}
-                  </span>
+                {hasPywebview ? (
+                  <GlassButton
+                    type="button"
+                    variant="glass"
+                    size="sm"
+                    disabled={opening}
+                    onClick={() => void handleBrowseFolder()}
+                  >
+                    <Folder className="h-4 w-4 text-[#FF9E6E]" />
+                    <span>{t("projects.browse_folder")}</span>
+                  </GlassButton>
+                ) : (
+                  <GlassButton
+                    type="button"
+                    variant="glass"
+                    size="sm"
+                    onClick={() => void handlePastePath()}
+                    title={t("projects.paste_path")}
+                  >
+                    <ClipboardPaste className="h-4 w-4 text-[#FF9E6E]" />
+                    <span>{t("projects.paste_path")}</span>
+                  </GlassButton>
                 )}
               </div>
-
-              <p className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11.5px] text-[#9CA3AF]">
-                {t("projects.tauri_note")}
-              </p>
             </div>
 
             <div className="mt-5 flex justify-end gap-2">

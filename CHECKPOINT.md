@@ -134,3 +134,17 @@ WAITING FOR USER: جرّب `npm --prefix frontend test` في `cmd` بعد T02 (�
   - `backend\.venv\Scripts\pytest.exe backend\tests -q`: **227 passed, 0 failed, 1 warning** (`17.03s`).
   - `vitest` / `tsc` / `test:offline`: `NODE=False` داخل الساندبوكس (`C:\Program Files\nodejs\node.exe` غير متاح في بيئة الساندبوكس) — لم يُلمس أي ملف frontend.
   - إعادة بناء `forgegravity.exe`: نجحت خطوات Analysis/PYZ/PKG بالكامل، وتوقفت عند آخر خطوة باستبدال الملف بسبب قفل العملية القديمة: `PermissionError: [WinError 5] Access is denied: '...\backend\dist\forgegravity.exe'` (أغلق `forgegravity.exe` القديم ثم أعد البناء).
+
+## Desktop App + Glass Fix + Native Folder Picker (T01–T05)
+- **T01 (حذف نصوص dev):** حُذفت `projects.tauri_note` من `en.json` و`ar.json` و`fr.json` ومن `ProjectSwitcher.tsx`، وحُسّن نص `open_dialog_desc` مع إضافة `open_dialog_desc_desktop`، واستُبدل نص `Browse (Folder Name Only)` بـ `Browse Folder`.
+- **T02 (إصلاح Glass/Transparency):** في `frontend/src/index.css` رُفعت عتامة `.glass-elevated` من `rgba(255,255,255,0.06)` إلى `rgba(23,23,23,0.95)` (`blur(24px)`) و`.glass-surface` من `0.04` إلى `rgba(23,23,23,0.90)` (`blur(16px)`)، مع الحفاظ على شفافية `button.glass-surface` وعتامة light theme (`0.90`/`0.95`) و`dialog::backdrop` (`rgba(0,0,0,0.65)`).
+- **T03 (pywebview desktop mode):** ثُبّت `pywebview==6.2.1` و`pythonnet==3.2.1` في `backend/.venv` وأُضيف extra `desktop = ["pywebview>=5.3", "pythonnet>=3.0"]` في `backend/pyproject.toml`. حُدّث `backend/app/cli.py` لإطلاق نافذة أصلية (`gui="edgechromium"`, `js_api.pick_folder`, `background_color="#0A0E17"`) افتراضيًا، مع `--browser` للوضع القديم و`--no-browser` لتشغيل السيرفر فقط (للـ smoke tests)، وfallback للمتصفح إذا غاب `pywebview`.
+- **T04 (Native Folder Picker):** أُضيفت أنواع `window.pywebview.api.pick_folder` في `frontend/src/vite-env.d.ts`، وحُدّث `ProjectSwitcher.tsx` لاكتشاف `pywebview` (مع الاستماع لـ `pywebviewready`) وعرض زر `Browse Folder` مع فتح المشروع تلقائيًا فور اختيار المجلد وإخفاء `Paste Path`، بينما في المتصفح يبقى `Input + Paste Path + Open Project`.
+- **T05 (Spec + Build Script):** حُدّث `backend/forgegravity.spec` لإضافة `webview` + `edgechromium` + `winforms` + `clr`/`clr_loader`/`pythonnet`/`bottle`/`proxy_tools` و`collect_data_files`، وحُدّث `backend/scripts/build_exe.ps1` للتحقق من وجود `pywebview` مع بقاء smoke tests عبر `--no-browser`.
+- **التحقق:**
+  - `backend\.venv\Scripts\pytest.exe backend/tests -q`: **258 passed, 1 warning** (`17.41s`)
+  - `npm --prefix frontend test`: **10/10 files, 25 passed**
+  - `frontend\node_modules\.bin\tsc.cmd -p frontend/tsconfig.json --noEmit`: **PASS (0 errors)**
+  - `npm --prefix frontend run test:offline`: **PASS (`Offline build check passed.`)**
+  - `SPEC_SYNTAX=OK` | `PS1_SYNTAX=OK` | `app.cli --help` OK
+  - **ملاحظة بناء exe:** لم يُنفّذ `git commit` أو إعادة بناء الـ exe؛ بانتظار التنفيذ اليدوي واختبار النافذة و`Browse Folder` ووضوح الـ glass.
