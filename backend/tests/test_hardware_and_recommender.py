@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 
 import app.hardware as hardware_mod
 from app.db import init_db

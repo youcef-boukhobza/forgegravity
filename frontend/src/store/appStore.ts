@@ -77,7 +77,7 @@ export interface AttachedFileItem {
   truncated?: boolean;
 }
 
-export type AgentLiveStatus = "idle" | "thinking" | "waiting_permission" | "running_command";
+export type AgentLiveStatus = "idle" | "thinking" | "waiting_permission" | "running_command" | "loading_model";
 
 export interface EditorFileTab {
   path: string;
@@ -88,11 +88,15 @@ export interface EditorFileTab {
 
 export interface TerminalEntry {
   id: string;
+  callId?: string;
   cmd: string;
   cwd: string;
   stdout: string;
   stderr: string;
   returncode: number;
+  background?: boolean;
+  streaming?: boolean;
+  pid?: number;
   timestamp: string;
 }
 
@@ -106,6 +110,17 @@ export interface ChatMessageItem {
   isError?: boolean;
   snapshotSha?: string | null;
   snapshotUndone?: boolean;
+  thinking?: string;
+  thinkingMs?: number;
+}
+
+export interface ChatRuntimeState {
+  messages: ChatMessageItem[];
+  isStreaming: boolean;
+  agentStatus: AgentLiveStatus;
+  agentStatusDetail: string | null;
+  pendingApprovals: unknown[];
+  terminalEntries: unknown[];
 }
 
 interface AppStoreState {
@@ -128,7 +143,10 @@ interface AppStoreState {
   theme: ThemeMode;
   fontSize: FontSizeOption;
   mascotSounds: boolean;
+  performanceMode: boolean;
+  showThinking: boolean;
   activeChatId: number | null;
+  chatStates: Record<number, ChatRuntimeState>;
   activeChatModel: string | null;
   chats: ChatSummary[];
   availableModels: OllamaModel[];
@@ -172,6 +190,8 @@ interface AppStoreState {
     fontSize?: FontSizeOption;
     mascotEnabled?: boolean;
     mascotSounds?: boolean;
+    performanceMode?: boolean;
+    showThinking?: boolean;
   }) => void;
   setHardwareProfile: (hardware: HardwareProfile | null) => void;
   setActiveProject: (project: { id: number; name: string; path: string; hasGit?: boolean } | null) => void;
@@ -192,6 +212,7 @@ interface AppStoreState {
   setProjectHasGit: (hasGit: boolean) => void;
   setGitWarningVisible: (visible: boolean) => void;
   setActiveChatId: (chatId: number | null) => void;
+  setChatStates: (chatStates: Record<number, ChatRuntimeState>) => void;
   setActiveChatModel: (model: string | null) => void;
   setChats: (chats: ChatSummary[]) => void;
   setAvailableModels: (models: OllamaModel[]) => void;
@@ -212,6 +233,13 @@ interface AppStoreState {
   setActiveEditorPath: (path: string | null) => void;
   clearEditorFiles: () => void;
   setTerminalOpen: (open: boolean) => void;
+  appendTerminalChunk: (chunk: {
+    callId: string;
+    stream: "stdout" | "stderr";
+    data: string;
+    cmd?: string;
+    cwd?: string;
+  }) => void;
   addTerminalEntry: (entry: Omit<TerminalEntry, "id" | "timestamp">) => void;
   clearTerminal: () => void;
 
@@ -222,6 +250,8 @@ interface AppStoreState {
   addSystemMessage: (text: string) => void;
   startAssistantMessage: () => void;
   appendToken: (delta: string) => void;
+  appendThinkingDelta: (delta: string) => void;
+  completeThinking: (durationMs: number) => void;
   addToolCall: (call: { callId: string; name: string; args: Record<string, unknown> }) => void;
   attachDiffApproval: (callId: string, diffApproval: DiffApprovalEntry) => void;
   resolveDiffApproval: (
@@ -288,7 +318,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     theme: "dark",
     fontSize: "medium",
     mascotSounds: false,
+    performanceMode: getInitialBool(localStorage, "forge.performanceMode", false),
+    showThinking: getInitialBool(localStorage, "forge.showThinking", true),
     activeChatId: null,
+    chatStates: {},
     activeChatModel: null,
     chats: [],
     availableModels: [],
@@ -357,6 +390,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       })),
     setGitWarningVisible: (gitWarningVisible) => set({ gitWarningVisible }),
     setActiveChatId: (activeChatId) => set({ activeChatId }),
+    setChatStates: (chatStates) => set({ chatStates }),
     setActiveChatModel: (activeChatModel) => set({ activeChatModel }),
     setChats: (chats) => set({ chats }),
     setAvailableModels: (availableModels) => set({ availableModels }),
@@ -422,18 +456,66 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     setActiveEditorPath: (activeEditorPath) => set({ activeEditorPath }),
     clearEditorFiles: () => set({ openEditorFiles: [], activeEditorPath: null }),
     setTerminalOpen: (terminalOpen) => set({ terminalOpen }),
+    appendTerminalChunk: ({ callId, stream, data, cmd, cwd }) =>
+      set((s) => {
+        const idx = s.terminalEntries.findIndex((e) => e.callId === callId);
+        if (idx >= 0) {
+          const next = [...s.terminalEntries];
+          const existing = next[idx];
+          next[idx] = {
+            ...existing,
+            streaming: true,
+            ...(stream === "stdout"
+              ? { stdout: existing.stdout + data }
+              : { stderr: existing.stderr + data }),
+          };
+          return { terminalOpen: true, terminalEntries: next };
+        }
+        return {
+          terminalOpen: true,
+          terminalEntries: [
+            ...s.terminalEntries.slice(-49),
+            {
+              id: `term_${Date.now()}_${Math.random()}`,
+              callId,
+              cmd: cmd ?? "",
+              cwd: cwd ?? ".",
+              stdout: stream === "stdout" ? data : "",
+              stderr: stream === "stderr" ? data : "",
+              returncode: -1,
+              streaming: true,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ],
+        };
+      }),
     addTerminalEntry: (entry) =>
-      set((s) => ({
-        terminalOpen: true,
-        terminalEntries: [
-          ...s.terminalEntries.slice(-49),
-          {
-            ...entry,
-            id: `term_${Date.now()}_${Math.random()}`,
-            timestamp: new Date().toLocaleTimeString(),
-          },
-        ],
-      })),
+      set((s) => {
+        if (entry.callId) {
+          const idx = s.terminalEntries.findIndex((e) => e.callId === entry.callId);
+          if (idx >= 0) {
+            const next = [...s.terminalEntries];
+            next[idx] = {
+              ...next[idx],
+              ...entry,
+              streaming: false,
+            };
+            return { terminalOpen: true, terminalEntries: next };
+          }
+        }
+        return {
+          terminalOpen: true,
+          terminalEntries: [
+            ...s.terminalEntries.slice(-49),
+            {
+              ...entry,
+              streaming: false,
+              id: `term_${Date.now()}_${Math.random()}`,
+              timestamp: new Date().toLocaleTimeString(),
+            },
+          ],
+        };
+      }),
     clearTerminal: () => set({ terminalEntries: [] }),
 
     addUserMessage: (text, attachments) =>
@@ -487,6 +569,37 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         } else {
           next[next.length - 1] = { ...last, content: last.content + delta };
         }
+        return { messages: next };
+      }),
+
+    appendThinkingDelta: (delta) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") {
+          next.push({
+            id: `a_${Date.now()}`,
+            role: "assistant",
+            content: "",
+            thinking: delta,
+            toolCalls: [],
+            isStreaming: true,
+          });
+        } else {
+          next[next.length - 1] = {
+            ...last,
+            thinking: (last.thinking ?? "") + delta,
+          };
+        }
+        return { messages: next };
+      }),
+
+    completeThinking: (durationMs) =>
+      set((s) => {
+        const next = [...s.messages];
+        const last = next[next.length - 1];
+        if (!last || last.role !== "assistant") return s;
+        next[next.length - 1] = { ...last, thinkingMs: durationMs };
         return { messages: next };
       }),
 

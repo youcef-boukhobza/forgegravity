@@ -9,29 +9,103 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session, select
 
 from app.agent.git_snapshots import has_git_repo
 from app.agent.loop import normalize_command, run_react_loop
+from app.agent.tools import kill_all_background_processes
 from app.config import settings as app_settings
 from app.db import get_engine, get_setting, init_db, set_setting
 from app.models import Chat, ChatFile, Message, ModelCache, Project, utc_now
 from app.ollama_client import OllamaClient
 from app.routes.api import router as api_router
-from app.security import SecurityError, resolve_project_path
+from app.security import SESSION_TOKEN as SECURITY_SESSION_TOKEN, SecurityError, resolve_project_path
+
+_OLLAMA_CLIENTS: dict[str, OllamaClient] = {}
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
     default_proj = os.environ.get("FORGEGRAVITY_DEFAULT_PROJECT")
     init_db(default_project_path=Path(default_proj) if default_proj else Path.cwd())
-    yield
+    with Session(get_engine()) as session:
+        default_ollama_url = get_setting(session, "ollama_url", app_settings.default_ollama_url).rstrip("/")
+    singleton = OllamaClient(host=default_ollama_url)
+    app_instance.state.ollama_client = singleton
+    app_instance.state.ollama_clients = _OLLAMA_CLIENTS
+    _OLLAMA_CLIENTS[default_ollama_url] = singleton
+    try:
+        yield
+    finally:
+        kill_all_background_processes()
+        closed_ids: set[int] = set()
+        current_singleton = getattr(app_instance.state, "ollama_client", None)
+        if current_singleton is not None:
+            closed_ids.add(id(current_singleton))
+            await current_singleton.aclose()
+            app_instance.state.ollama_client = None
+        for client in list(_OLLAMA_CLIENTS.values()):
+            if id(client) not in closed_ids:
+                closed_ids.add(id(client))
+                await client.aclose()
+        _OLLAMA_CLIENTS.clear()
 
 
 app = FastAPI(title="Forgegravity API", version="0.1.0", lifespan=lifespan)
+SESSION_TOKEN = getattr(app.state, "session_token", None) or SECURITY_SESSION_TOKEN
+app.state.session_token = SESSION_TOKEN
+
+ALLOWED_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+
+
+def _extract_hostname(host_header: str) -> str:
+    try:
+        parsed = urlparse(f"//{host_header.strip()}")
+    except ValueError:
+        return ""
+    return (parsed.hostname or "").lower()
+
+
+ALLOWED_ORIGINS = {
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+}
+
+
+@app.middleware("http")
+async def release_security_middleware(request: Request, call_next):
+    hostname = _extract_hostname(request.headers.get("host") or "")
+    if hostname not in ALLOWED_HOSTNAMES:
+        return Response("Invalid Host", status_code=403)
+
+    if request.url.path.startswith("/api") and request.url.path not in {"/api/health", "/api/bootstrap"}:
+        supplied = request.headers.get("x-forgegravity-token") or request.query_params.get("token")
+        if supplied != app.state.session_token:
+            return Response("Missing or invalid session token", status_code=403)
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss: http://localhost:11434 http://127.0.0.1:11434; font-src 'self'"
+    return response
+
+
+@app.get("/api/bootstrap")
+async def bootstrap(request: Request) -> dict[str, str]:
+    origin = request.headers.get("origin")
+    if origin and origin not in ALLOWED_ORIGINS:
+        return Response("Invalid Origin", status_code=403)  # type: ignore[return-value]
+    return {"session_token": app.state.session_token}
 
 app.add_middleware(
     CORSMiddleware,
@@ -49,22 +123,58 @@ app.add_middleware(
 app.include_router(api_router)
 
 
+class WsIncomingModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: str
+    chat_id: int | str | None = None
+    payload: Any = None
+
+
+async def emit_ws_json(
+    websocket: WebSocket,
+    send_lock: asyncio.Lock,
+    payload: dict[str, Any],
+) -> bool:
+    if getattr(websocket.client_state, "name", "") == "DISCONNECTED":
+        return False
+    try:
+        async with send_lock:
+            await websocket.send_json(payload)
+        return True
+    except (WebSocketDisconnect, RuntimeError):
+        return False
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if origin and origin not in ALLOWED_ORIGINS:
+        await websocket.close(code=1008, reason="Invalid Origin")
+        return
+    hostname = _extract_hostname(websocket.headers.get("host") or "")
+    if hostname not in ALLOWED_HOSTNAMES:
+        await websocket.close(code=1008, reason="Invalid Host")
+        return
+    token = websocket.query_params.get("token") or websocket.headers.get("x-forgegravity-token")
+    if token != app.state.session_token:
+        await websocket.close(code=1008, reason="Missing or invalid session token")
+        return
     await websocket.accept()
     active_tasks: dict[int, tuple[asyncio.Task[Any], asyncio.Event]] = {}
     pending_approvals: dict[str, tuple[int, asyncio.Future[dict[str, Any]]]] = {}
     send_lock = asyncio.Lock()
     connection_chat_id: int | None = None
 
-    async def emit(payload: dict[str, Any]) -> None:
-        async with send_lock:
-            await websocket.send_json(payload)
+    async def emit(payload: dict[str, Any]) -> bool:
+        return await emit_ws_json(websocket, send_lock, payload)
 
     async def handle_send_message(data: dict[str, Any]) -> None:
         nonlocal connection_chat_id
         connection_chat_id = None
         chat_id = int(data.get("chat_id") or 0)
+        if chat_id in active_tasks:
+            await emit({"type": "error", "chat_id": chat_id, "message": "A run is already active for this chat."})
+            return
         text = str(data.get("text") or "").strip()
         requested_model = str(data.get("model") or "").strip()
 
@@ -91,7 +201,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 )
 
         if not text and not attachments:
-            await emit({"type": "error", "message": "Message text cannot be empty."})
+            await emit({"type": "error", "chat_id": chat_id, "message": "Message text cannot be empty."})
             return
         if not text and attachments:
             text = "Analyze attached files: " + ", ".join(a["name"] for a in attachments)
@@ -121,7 +231,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         else session.exec(select(Project).order_by(Project.last_opened.desc())).first()
                     )
                     if project is None or project.id is None:
-                        await emit({"type": "error", "message": "No active project open."})
+                        await emit({"type": "error", "chat_id": chat_id, "message": "No active project open."})
                         return
                     chosen_model = requested_model or get_setting(session, "selected_model", "")
                     chat = Chat(
@@ -144,7 +254,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     chat.model = requested_model
 
             if not general_chat and project is None:
-                await emit({"type": "error", "message": "Project not found."})
+                await emit({"type": "error", "chat_id": chat_id, "message": "Project not found."})
                 return
 
             model = requested_model or chat.model or get_setting(session, "selected_model", "")
@@ -152,6 +262,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 await emit(
                     {
                         "type": "error",
+                        "chat_id": chat_id,
                         "message": "No Ollama model selected. Open Setup or Settings to pick a model.",
                     }
                 )
@@ -162,6 +273,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             context_length = int(get_setting(session, "context_length", "32768"))
             approval_mode = get_setting(session, "approval_mode", "auto")
             smart_approval = get_setting(session, "smart_approval", "true") == "true"
+            try:
+                command_timeout_seconds = float(
+                    get_setting(session, "command_timeout_seconds", str(app_settings.command_timeout_seconds))
+                    or app_settings.command_timeout_seconds
+                )
+            except ValueError:
+                command_timeout_seconds = float(app_settings.command_timeout_seconds)
             cached_model = session.get(ModelCache, model)
             cached_supports_tools: bool | None = (
                 bool(cached_model.supports_tools) if cached_model is not None else None
@@ -250,10 +368,29 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     except Exception:
                         continue
 
-        client = OllamaClient(host=ollama_url)
+        cancel_event = asyncio.Event()
+        setup_task = asyncio.current_task()
+        if setup_task is None:
+            raise RuntimeError("WebSocket message setup has no current task.")
+        active_tasks[chat_id] = (setup_task, cancel_event)
+        connection_chat_id = chat_id
+
+        normalized_ollama_url = ollama_url.rstrip("/")
+        if isinstance(OllamaClient, type):
+            client = _OLLAMA_CLIENTS.get(normalized_ollama_url)
+            if client is None:
+                client = OllamaClient(host=normalized_ollama_url)
+                _OLLAMA_CLIENTS[normalized_ollama_url] = client
+        else:
+            client = OllamaClient(host=normalized_ollama_url)
         if cached_supports_tools is None:
             try:
                 supports_native_tools = await client.check_model_supports_tools(model)
+            except asyncio.CancelledError:
+                active_tasks.pop(chat_id, None)
+                await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
+                await emit({"type": "done", "chat_id": chat_id, "cancelled": True})
+                return
             except Exception:
                 supports_native_tools = True
         else:
@@ -284,8 +421,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             }
         )
 
-        cancel_event = asyncio.Event()
-
         async def request_approval(req_data: dict[str, Any]) -> dict[str, Any]:
             request_id = f"req_{uuid.uuid4().hex[:10]}"
             loop = asyncio.get_running_loop()
@@ -300,7 +435,15 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 }
             )
             try:
-                return await fut
+                try:
+                    return await asyncio.wait_for(fut, timeout=float(app_settings.approval_timeout_seconds))
+                except asyncio.TimeoutError:
+                    await emit({
+                        "type": "approval_expired",
+                        "chat_id": chat_id,
+                        "request_id": request_id,
+                    })
+                    return {"decision": "reject", "reason": "approval timed out"}
             finally:
                 pending_approvals.pop(request_id, None)
 
@@ -335,6 +478,28 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                             wl_session.commit()
 
         async def _run() -> None:
+            async def persist_generated(msg: dict[str, Any]) -> None:
+                def save() -> None:
+                    with Session(get_engine()) as save_session:
+                        save_session.add(
+                            Message(
+                                chat_id=chat_id,
+                                role=msg["role"],
+                                content=msg.get("content", ""),
+                                tool_calls_json=(json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else None),
+                                tool_call_id=msg.get("tool_call_id"),
+                                snapshot_sha=msg.get("snapshot_sha"),
+                                tool_mode=msg.get("tool_mode", tool_mode),
+                                thinking=msg.get("thinking"),
+                                thinking_ms=msg.get("thinking_ms"),
+                            )
+                        )
+                        save_session.commit()
+                try:
+                    await asyncio.to_thread(save)
+                except RuntimeError:
+                    save()
+
             try:
                 generated = await run_react_loop(
                     chat_id=chat_id,
@@ -356,21 +521,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     command_whitelist=merged_whitelist,
                     on_command_whitelist_add=on_command_whitelist_add,
                     enable_tools=not general_chat,
+                    persist_message=persist_generated,
+                    command_timeout_seconds=command_timeout_seconds,
                 )
                 with Session(get_engine()) as save_session:
-                    for msg in generated:
-                        tc_json = json.dumps(msg["tool_calls"]) if msg.get("tool_calls") else None
-                        save_session.add(
-                            Message(
-                                chat_id=chat_id,
-                                role=msg["role"],
-                                content=msg.get("content", ""),
-                                tool_calls_json=tc_json,
-                                tool_call_id=msg.get("tool_call_id"),
-                                snapshot_sha=msg.get("snapshot_sha"),
-                                tool_mode=msg.get("tool_mode", tool_mode),
-                            )
-                        )
                     db_chat = save_session.get(Chat, chat_id)
                     if db_chat:
                         db_chat.updated_at = utc_now()
@@ -378,22 +532,31 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             except asyncio.CancelledError:
                 await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
                 await emit({"type": "mascot_state", "state": "idle"})
-                await emit({"type": "done", "chat_id": chat_id})
+                await emit({"type": "done", "chat_id": chat_id, "cancelled": True})
             except Exception as exc:
                 await emit({"type": "agent_status", "chat_id": chat_id, "status": "idle"})
                 await emit({"type": "mascot_state", "state": "confused"})
-                await emit({"type": "error", "message": f"Agent error: {exc}"})
+                await emit({"type": "error", "chat_id": chat_id, "message": f"Agent error: {exc}"})
                 await emit({"type": "done", "chat_id": chat_id})
             finally:
                 active_tasks.pop(chat_id, None)
 
-        task = asyncio.create_task(_run())
+        task = asyncio.create_task(_run(), name=f"forge-agent:{chat_id}")
         active_tasks[chat_id] = (task, cancel_event)
         connection_chat_id = chat_id
 
     try:
         while True:
-            raw = await websocket.receive_json()
+            try:
+                raw = await websocket.receive_json()
+                inbound = WsIncomingModel.model_validate(raw)
+                raw = inbound.model_dump()
+            except ValidationError as exc:
+                await emit({"type": "error", "chat_id": connection_chat_id, "message": f"Invalid WebSocket message: {exc.errors()[0]['msg']}"})
+                continue
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                await emit({"type": "error", "chat_id": connection_chat_id, "message": f"Invalid WebSocket frame: {exc}"})
+                continue
             msg_type = raw.get("type")
 
             if msg_type == "ping":
@@ -401,7 +564,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             elif msg_type == "echo":
                 await emit({"type": "echo", "payload": raw.get("payload")})
             elif msg_type == "send_message":
-                await handle_send_message(raw)
+                asyncio.create_task(handle_send_message(raw))
             elif msg_type == "approve":
                 req_id = str(raw.get("request_id") or "")
                 entry = pending_approvals.get(req_id)
@@ -440,12 +603,35 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                             session.commit()
                             await emit({"type": "project_switched", "project_id": pid})
             else:
-                await emit({"type": "error", "message": f"Unknown event type: {msg_type!r}"})
+                await emit({"type": "error", "chat_id": connection_chat_id, "message": f"Unknown event type: {msg_type!r}"})
     except WebSocketDisconnect:
         for _cid, fut in pending_approvals.values():
             if not fut.done():
                 fut.cancel()
         pending_approvals.clear()
+        tasks = []
         for task, cancel_event in active_tasks.values():
             cancel_event.set()
             task.cancel()
+            tasks.append(task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        kill_all_background_processes()
+    finally:
+        for _cid, fut in pending_approvals.values():
+            if not fut.done():
+                fut.cancel()
+        pending_approvals.clear()
+        tasks = []
+        for task, cancel_event in active_tasks.values():
+            cancel_event.set()
+            task.cancel()
+            tasks.append(task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        kill_all_background_processes()
+
+
+_frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _frontend_dist.exists():
+    app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")

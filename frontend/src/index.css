@@ -17,6 +17,17 @@
 
 :root {
   color-scheme: dark;
+  --surface: #0A0E17;
+  --surface-elevated: #111827;
+  --border: #2A2F3E;
+  --text-primary: #E8EAED;
+  --text-secondary: #D1D5DB;
+  --text-tertiary: #9CA3AF;
+  --accent: #FF7A45;
+  --success: #34D399;
+  --warning: #FBBF24;
+  --error: #FB7185;
+  --info: #60A5FA;
   --scrollbar-track: #0F1119;
   --scrollbar-thumb: #2A2F3E;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -54,6 +65,12 @@ body,
 
 html[data-theme="light"] {
   color-scheme: light;
+  --surface: #F3F4F8;
+  --surface-elevated: #FFFFFF;
+  --border: #D1D5DB;
+  --text-primary: #111827;
+  --text-secondary: #374151;
+  --text-tertiary: #4B5563;
   --scrollbar-track: #E5E7EB;
   --scrollbar-thumb: #9CA3AF;
 }
@@ -97,6 +114,14 @@ html[data-theme="light"] .text-\[\#9CA3AF\] {
   color: #4B5563;
 }
 
+@media (prefers-reduced-transparency) {
+  .glass-surface,
+  .glass-elevated {
+    backdrop-filter: none;
+    background: var(--surface-elevated);
+  }
+}
+
 /* Native <dialog> scroll containment per modern-web-guidance */
 dialog:modal {
   overscroll-behavior: contain;
@@ -124,8 +149,8 @@ dialog::backdrop {
 
 .glass-elevated {
   background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(32px) saturate(160%);
-  -webkit-backdrop-filter: blur(32px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px;
   box-shadow:

@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CheckCircle2, ChevronDown, Eye, FileCode2, Loader2, Terminal, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/api/client";
-import { DiffViewer } from "@/components/chat/DiffViewer";
+const DiffViewer = lazy(() => import("@/components/chat/DiffViewer").then((m) => ({ default: m.DiffViewer })));
 import { type ToolCallEntry, useAppStore } from "@/store/appStore";
 
 interface ToolCallCardProps {
@@ -141,7 +141,7 @@ export function ToolCallCard({ toolCall }: ToolCallCardProps) {
 
         {hasPendingDiff && toolCall.diffApproval && (
           <div className="border-t border-white/[0.08] p-2.5">
-            <DiffViewer entry={toolCall.diffApproval} />
+            <Suspense fallback={<div className="p-3 text-[12px] text-[#9CA3AF]">Loading diff...</div>}><DiffViewer entry={toolCall.diffApproval} /></Suspense>
           </div>
         )}
 

@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlmodel import Session, delete, select
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
-from app.agent.git_snapshots import has_git_repo, init_git_repo, undo_git_snapshot
+from app.agent.git_snapshots import delete_chat_snapshot_refs, has_git_repo, init_git_repo, undo_git_snapshot
 from app.agent.loop import smart_route_with_mode
 from app.agent.tools import ToolExecutionError, list_project_files
+from app.config import settings as app_settings
 from app.db import get_session, get_setting, set_setting
 from app.hardware import HardwareProfile, detect_hardware, serialize_hardware_profile
 from app.models import Chat, ChatFile, MascotState, Message, ModelCache, Project, utc_now
@@ -49,12 +52,60 @@ def _load_json_list(raw: str) -> list[str]:
     return []
 
 
+_ALLOWED_OLLAMA_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _validate_ollama_url(raw: str) -> str:
+    value = raw.strip()
+    parsed = urlparse(value)
+    hostname = (parsed.hostname or "").lower()
+    if parsed.scheme != "http" or hostname not in _ALLOWED_OLLAMA_HOSTS:
+        raise HTTPException(
+            status_code=400,
+            detail="ollama_url must use http://localhost, http://127.0.0.1, or http://[::1].",
+        )
+    if parsed.username or parsed.password or parsed.fragment:
+        raise HTTPException(status_code=400, detail="ollama_url must not contain credentials or fragments.")
+    return value
+
+
+def get_ollama_client(request: Request, url: str) -> OllamaClient:
+    normalized = url.rstrip("/")
+    existing = getattr(request.app.state, "ollama_client", None)
+    if (
+        existing is not None
+        and isinstance(OllamaClient, type)
+        and isinstance(existing, OllamaClient)
+        and getattr(existing, "host", None) == normalized
+    ):
+        return existing
+    client = OllamaClient(host=normalized)
+    if isinstance(OllamaClient, type):
+        clients_map = getattr(request.app.state, "ollama_clients", None)
+        if isinstance(clients_map, dict):
+            clients_map[normalized] = client
+        request.app.state.ollama_client = client
+    return client
+
+
+async def _reset_ollama_client(request: Request, url: str) -> None:
+    normalized = url.rstrip("/")
+    old = getattr(request.app.state, "ollama_client", None)
+    if old is not None and getattr(old, "host", None) != normalized:
+        try:
+            await old.aclose()
+        except Exception:
+            pass
+        request.app.state.ollama_client = OllamaClient(host=normalized)
+
+
 class SettingsUpdateRequest(BaseModel):
     ollama_url: str | None = None
     selected_model: str | None = None
     context_length: int | None = None
     approval_mode: str | None = None
     smart_approval: bool | None = None
+    command_timeout_seconds: float | None = None
     onboarding_completed: bool | None = None
     mascot_enabled: bool | None = None
     mascot_sounds: bool | None = None
@@ -69,6 +120,7 @@ class SettingsUpdateRequest(BaseModel):
 
 class ProjectOpenRequest(BaseModel):
     path: str
+    confirm_broad_scope: bool = False
 
 
 class PinFileRequest(BaseModel):
@@ -99,6 +151,7 @@ class SmartRouteRequest(BaseModel):
 
 class UndoSnapshotRequest(BaseModel):
     sha: str
+    confirm_dirty: bool = False
 
 
 def _get_or_detect_hardware(session: Session, refresh: bool = False) -> HardwareProfile:
@@ -134,11 +187,12 @@ def get_hardware(
 
 @router.get("/ollama/status")
 async def ollama_status(
+    request: Request,
     url: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    target_url = (url or get_setting(session, "ollama_url", "http://localhost:11434")).strip()
-    client = OllamaClient(host=target_url)
+    target_url = _validate_ollama_url((url or get_setting(session, "ollama_url", "http://localhost:11434")).strip())
+    client = get_ollama_client(request, target_url)
     try:
         return await client.check_health()
     except Exception as exc:
@@ -153,13 +207,14 @@ async def ollama_status(
 
 @router.get("/models")
 async def list_models(
+    request: Request,
     url: str | None = None,
     refresh_hardware: bool = False,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    target_url = (url or get_setting(session, "ollama_url", "http://localhost:11434")).strip()
+    target_url = _validate_ollama_url((url or get_setting(session, "ollama_url", "http://localhost:11434")).strip())
     hardware = _get_or_detect_hardware(session, refresh=refresh_hardware)
-    client = OllamaClient(host=target_url)
+    client = get_ollama_client(request, target_url)
 
     try:
         raw_models = await client.list_models(include_show=True)
@@ -197,12 +252,13 @@ async def list_models(
 
 @router.post("/smart-route")
 async def route_smart_model(
+    request: Request,
     payload: SmartRouteRequest,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
-    target_url = (payload.url or get_setting(session, "ollama_url", "http://localhost:11434")).strip()
+    target_url = _validate_ollama_url((payload.url or get_setting(session, "ollama_url", "http://localhost:11434")).strip())
     hardware = _get_or_detect_hardware(session, refresh=False)
-    client = OllamaClient(host=target_url)
+    client = get_ollama_client(request, target_url)
 
     candidates: list[Any] = []
     try:
@@ -252,17 +308,22 @@ def get_onboarding_status(session: Session = Depends(get_session)) -> dict[str, 
 
 @router.post("/onboarding/complete")
 def complete_onboarding(
+    request: Request,
     payload: OnboardingCompleteRequest,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     lang = payload.language.strip().lower()
     if lang not in _VALID_LANGUAGES:
         lang = "ar"
-    set_setting(session, "ollama_url", payload.ollama_url.strip())
+    validated_url = _validate_ollama_url(payload.ollama_url)
+    set_setting(session, "ollama_url", validated_url)
     set_setting(session, "selected_model", payload.selected_model.strip())
     set_setting(session, "context_length", str(max(1024, payload.context_length)))
     set_setting(session, "language", lang)
     set_setting(session, "onboarding_completed", "true")
+    if getattr(request.app.state, "ollama_client", None) is not None:
+        if getattr(request.app.state.ollama_client, "host", None) != validated_url.rstrip("/"):
+            request.app.state.ollama_client = OllamaClient(host=validated_url.rstrip("/"))
     return {"ok": True}
 
 
@@ -276,6 +337,10 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
         "context_length": int(get_setting(session, "context_length", "32768")),
         "approval_mode": get_setting(session, "approval_mode", "auto"),
         "smart_approval": get_setting(session, "smart_approval", "true") == "true",
+        "command_timeout_seconds": float(
+            get_setting(session, "command_timeout_seconds", str(app_settings.command_timeout_seconds))
+            or app_settings.command_timeout_seconds
+        ),
         "onboarding_completed": get_setting(session, "onboarding_completed", "false") == "true",
         "theme": get_setting(session, "theme", "dark"),
         "font_size": get_setting(session, "font_size", "medium"),
@@ -295,11 +360,22 @@ def get_all_settings(session: Session = Depends(get_session)) -> dict[str, Any]:
 
 @router.patch("/settings")
 def update_settings(
+    request: Request,
     payload: SettingsUpdateRequest,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     if payload.ollama_url is not None:
-        set_setting(session, "ollama_url", payload.ollama_url.strip())
+        validated_url = _validate_ollama_url(payload.ollama_url)
+        set_setting(session, "ollama_url", validated_url)
+        existing_client = getattr(request.app.state, "ollama_client", None)
+        if existing_client is not None and getattr(existing_client, "host", None) != validated_url.rstrip("/"):
+            clients_map = getattr(request.app.state, "ollama_clients", None)
+            if isinstance(clients_map, dict) and getattr(existing_client, "host", None):
+                clients_map[existing_client.host] = existing_client
+            new_client = OllamaClient(host=validated_url.rstrip("/"))
+            if isinstance(clients_map, dict):
+                clients_map[validated_url.rstrip("/")] = new_client
+            request.app.state.ollama_client = new_client
     if payload.selected_model is not None:
         set_setting(session, "selected_model", payload.selected_model.strip())
     if payload.context_length is not None:
@@ -311,6 +387,13 @@ def update_settings(
         set_setting(session, "approval_mode", mode)
     if payload.smart_approval is not None:
         set_setting(session, "smart_approval", "true" if payload.smart_approval else "false")
+    if payload.command_timeout_seconds is not None:
+        if payload.command_timeout_seconds < 1 or payload.command_timeout_seconds > 600:
+            raise HTTPException(
+                status_code=400,
+                detail="command_timeout_seconds must be between 1 and 600.",
+            )
+        set_setting(session, "command_timeout_seconds", str(payload.command_timeout_seconds))
     if payload.onboarding_completed is not None:
         set_setting(session, "onboarding_completed", "true" if payload.onboarding_completed else "false")
     if payload.language is not None:
@@ -475,6 +558,22 @@ def open_project(
     if not target.exists() or not target.is_dir():
         raise HTTPException(status_code=400, detail="Project path must be an existing directory.")
 
+    broad_roots = {Path.home().resolve()}
+    broad_roots.update(p.resolve() for p in (Path("/"), Path("C:\\").resolve(), Path("C:/").resolve()))
+    for name in ("Windows", "Program Files", "Program Files (x86)", "System", "Library", "etc", "usr", "var", "bin", "sbin"):
+        candidate = Path(name)
+        if candidate.is_absolute():
+            broad_roots.add(candidate.resolve())
+    is_broad = target in broad_roots or target.parent == target
+    if not is_broad:
+        lower = str(target).lower()
+        is_broad = lower in {"/etc", "/usr", "/var", "/bin", "/sbin", "c:\\windows", "c:\\program files"}
+    if is_broad and not payload.confirm_broad_scope:
+        raise HTTPException(
+            status_code=400,
+            detail="Broad scope requires confirm_broad_scope=true after a warning dialog.",
+        )
+
     existing = session.exec(select(Project).where(Project.path == str(target))).first()
     if existing:
         existing.last_opened = utc_now()
@@ -556,6 +655,10 @@ def delete_chat(chat_id: int, session: Session = Depends(get_session)) -> dict[s
     chat = session.get(Chat, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found.")
+    if chat.project_id is not None:
+        project = session.get(Project, chat.project_id)
+        if project is not None:
+            delete_chat_snapshot_refs(project.path, chat_id)
     session.exec(delete(Message).where(Message.chat_id == chat_id))
     session.exec(delete(ChatFile).where(ChatFile.chat_id == chat_id))
     session.delete(chat)
@@ -570,6 +673,12 @@ def bulk_delete_chats(
 ) -> dict[str, Any]:
     if not payload.chat_ids:
         return {"ok": True, "deleted_count": 0}
+    chats = session.exec(select(Chat).where(Chat.id.in_(payload.chat_ids))).all()
+    for chat in chats:
+        if chat.project_id is not None:
+            project = session.get(Project, chat.project_id)
+            if project is not None:
+                delete_chat_snapshot_refs(project.path, int(chat.id))
     session.exec(delete(Message).where(Message.chat_id.in_(payload.chat_ids)))
     session.exec(delete(ChatFile).where(ChatFile.chat_id.in_(payload.chat_ids)))
     result = session.exec(delete(Chat).where(Chat.id.in_(payload.chat_ids)))
@@ -604,7 +713,7 @@ def undo_chat_snapshot(
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found.")
     try:
-        return undo_git_snapshot(Path(project.path), payload.sha)
+        return undo_git_snapshot(Path(project.path), payload.sha, payload.confirm_dirty)
     except ToolExecutionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -658,6 +767,7 @@ def pin_chat_file(
 
 @router.post("/chats/{chat_id}/compress")
 async def compress_chat_conversation(
+    request: Request,
     chat_id: int,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
@@ -702,7 +812,7 @@ async def compress_chat_conversation(
     ollama_url = get_setting(session, "ollama_url", "http://localhost:11434")
     summary = ""
     if model and raw_transcript:
-        client = OllamaClient(host=ollama_url)
+        client = get_ollama_client(request, _validate_ollama_url(ollama_url))
         try:
             parts: list[str] = []
             async for chunk in client.chat_stream(
@@ -753,6 +863,55 @@ async def compress_chat_conversation(
         "summary": summary,
         "message_count": len(recent) + 1,
     }
+
+
+@router.post("/chats/{chat_id}/uncompress")
+def uncompress_chat_conversation(
+    chat_id: int,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    chat = session.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    if not chat.compressed_backup:
+        raise HTTPException(status_code=400, detail="Chat has no compressed backup to restore.")
+    try:
+        backup_rows = json.loads(chat.compressed_backup)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Compressed backup is corrupted.") from exc
+    if not isinstance(backup_rows, list):
+        raise HTTPException(status_code=400, detail="Compressed backup format is invalid.")
+
+    session.exec(delete(Message).where(Message.chat_id == chat_id))
+    for item in backup_rows:
+        if not isinstance(item, dict):
+            continue
+        raw_ts = str(item.get("created_at") or "").strip()
+        created_at = utc_now()
+        if raw_ts:
+            try:
+                created_at = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+            except ValueError:
+                created_at = utc_now()
+        session.add(
+            Message(
+                chat_id=chat_id,
+                role=str(item.get("role") or "user"),
+                content=str(item.get("content") or ""),
+                tool_calls_json=item.get("tool_calls_json"),
+                tool_call_id=item.get("tool_call_id"),
+                snapshot_sha=item.get("snapshot_sha"),
+                tool_mode=item.get("tool_mode") or "native",
+                created_at=created_at,
+            )
+        )
+    chat.compressed_backup = None
+    chat.updated_at = utc_now()
+    session.add(chat)
+    session.commit()
+    return {"ok": True, "uncompressed": True, "message_count": len(backup_rows)}
 
 
 @router.get("/chats/{chat_id}/whitelist")

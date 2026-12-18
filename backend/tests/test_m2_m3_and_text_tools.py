@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 from sqlmodel import Session, select
 
 from app.agent.git_snapshots import init_git_repo

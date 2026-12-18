@@ -49,8 +49,26 @@ Open `http://localhost:5173`.
 
 ## Milestones
 
-- **M0 (Current):** Backend skeleton, SQLite persistence, sandboxed read-only tools (`list_dir`, `read_file`, `search_files`), manual ReAct loop, Glassmorphism + Molten design system, Onboarding screens 1–2, Forge mascot (idle, wave, thinking + Welcome overlay → peek), and streaming Chat UI.
-- **M1 (Next):** `edit_file` + `run_command`, approval flow, diff viewer, git snapshots + Undo, full Forge mascot states.
-- **M2:** Sidebar chats + SQLite history, project switcher + onboarding screen 3, Settings modal, Command palette (`Ctrl+K`).
-- **M3:** Optional sounds, context warning + compaction, Tauri 2 desktop packaging.
+- **M0-M3:** Backend/SQLite foundation, tool calling, approval flow, chat history, project switching, settings and command palette.
+- **Security pass:** Sandboxed writes, `.git` protection, atomic file writes, bounded search, secure Git snapshots and explicit-confirmation Undo.
+- **Reliability pass:** Ollama stream timeouts, cancellable commands, tool argument validation, per-chat WebSocket routing and reconnect handling.
+- **Premium UI:** Framer Motion transitions, reasoning display, per-chat state, responsive RTL-safe layouts and accessibility improvements.
+
+## Database Schema & Migrations
+
+`backend/app/db.py:init_db()` is the single source of truth for the SQLite schema and lightweight additive column migrations (WAL mode, foreign keys enabled). Alembic has been removed to avoid dual migration drift.
+
+## Approval Modes
+
+| Mode | `smart_approval=True` | `smart_approval=False` | Notes |
+|---|---|---|---|
+| **Ask** | Always requests approval | Always requests approval | Ignores `smart_approval`; applies to `create_file`, `edit_file`, `write_file`, `delete_file`, `move_file`, and `run_command`. |
+| **Auto** | Skips small diffs (`< 30` lines) & allowlisted safe commands | Auto-applies `edit_file`, requests approval for `run_command` and writes | Tainted turns and sensitive files/commands always require review. |
+| **YOLO** | Never requests approval | Never requests approval | `.git` write guard always remains enforced. |
+
+## Local lint setup (requires internet, one-time)
+```bash
+cd backend && pip install ruff
+cd frontend && npm install
+```
 # forgegravity

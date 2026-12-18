@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
+import os
 import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import make_authed_client as TestClient
 
 from app.agent.git_snapshots import create_git_snapshot, init_git_repo
 from app.agent.loop import _estimate_tokens, _trim_context_messages, run_react_loop
-from app.agent.tools import ToolExecutionError, edit_file, read_file, run_command
+from app.agent.tools import (
+    ToolExecutionError,
+    edit_file,
+    get_tools_for_model,
+    read_file,
+    run_command,
+    stop_background_process,
+)
 from app.db import init_db
 from app.main import app
 
@@ -56,15 +65,211 @@ def test_run_command_denylist(tmp_path: Path) -> None:
         run_command(tmp_path, "git push --force origin main")
 
 
-def test_run_command_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(*args: Any, **kwargs: Any) -> Any:
-        assert kwargs.get("timeout") == 60.0
-        raise subprocess.TimeoutExpired(cmd="sleep 120", timeout=60.0)
+def test_run_command_captures_output(tmp_path: Path) -> None:
+    result = run_command(tmp_path, "echo hello")
 
-    monkeypatch.setattr("app.agent.tools.subprocess.run", fake_run)
+    assert result["returncode"] == 0
+    assert result["stdout"].strip() == "hello"
 
-    with pytest.raises(ToolExecutionError, match="timed out after 60s"):
-        run_command(tmp_path, "python -c 'import time; time.sleep(120)'")
+
+class FakeProcess:
+    pid = 1234
+    returncode = None
+    stdout = io.BytesIO()
+    stderr = io.BytesIO()
+
+    def poll(self) -> None:
+        return None
+
+    def wait(self, timeout: float = 5.0) -> int:
+        if timeout in (0.25, 0.5):
+            raise subprocess.TimeoutExpired(cmd="node index.js", timeout=timeout)
+        self.returncode = 0
+        return 0
+
+
+def test_run_command_timeout_terminates_process(tmp_path: Path) -> None:
+    sleeper = tmp_path / "sleep_10.py"
+    sleeper.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+    result = run_command(tmp_path, f"python {sleeper.name}", timeout=0.1)
+
+    assert result["timed_out"] is True
+    assert "timed out" in result["message"]
+
+
+def test_run_command_non_server_times_out(tmp_path: Path) -> None:
+    sleeper = tmp_path / "sleep_10_non_server.py"
+    sleeper.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+    result = run_command(tmp_path, f"python {sleeper.name}", timeout=0.1)
+
+    assert result["timed_out"] is True
+    assert "timed out" in result["message"]
+
+
+def test_run_command_http_server_starts_in_background(tmp_path: Path) -> None:
+    result = run_command(tmp_path, "python -m http.server 0")
+    try:
+        assert result["background"] is True
+        assert result["pid"] > 0
+        assert result["returncode"] is None
+    finally:
+        if result.get("background") and result.get("pid"):
+            stop_background_process(result["pid"])
+
+
+def test_run_command_vite_starts_in_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = FakeProcess()
+    monkeypatch.setattr("app.agent.tools.subprocess.Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr("app.agent.tools._terminate_process_tree", lambda _process: None)
+
+    result = run_command(tmp_path, "vite")
+    try:
+        assert result["background"] is True
+        assert result["pid"] == process.pid
+    finally:
+        if result.get("background") and result.get("pid"):
+            stop_background_process(process.pid)
+
+
+def test_run_command_kills_child_processes(tmp_path: Path) -> None:
+    import psutil
+    import time
+
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "spawn_child.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    result = run_command(tmp_path, f"python {script.name}", timeout=0.5)
+    assert result["timed_out"] is True
+    assert pid_file.exists()
+    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and psutil.pid_exists(child_pid):
+        try:
+            if psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.NoSuchProcess:
+            break
+        time.sleep(0.05)
+    still_alive = False
+    if psutil.pid_exists(child_pid):
+        try:
+            still_alive = psutil.Process(child_pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            still_alive = False
+    assert not still_alive
+
+
+def test_run_command_known_server_starts_in_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = FakeProcess()
+    monkeypatch.setattr("app.agent.tools.subprocess.Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr("app.agent.tools._terminate_process_tree", lambda _process: None)
+
+    result = run_command(tmp_path, "node index.js")
+
+    assert result["background"] is True
+    assert result["pid"] == process.pid
+    assert "started successfully in the background" in result["message"]
+    assert stop_background_process(process.pid)["stopped"] is True
+
+
+def test_stop_background_process_rejects_unmanaged_pid() -> None:
+    with pytest.raises(ToolExecutionError, match="not started by this session"):
+        stop_background_process(2_000_000_000)
+
+
+def test_stop_background_process_is_registered_as_agent_tool() -> None:
+    mode, schemas = get_tools_for_model("qwen2.5-coder:7b", supports_native_tools=True)
+
+    assert mode == "native"
+    assert isinstance(schemas, list)
+    assert any(
+        schema["function"]["name"] == "stop_background_process"
+        for schema in schemas
+    )
+
+
+@pytest.mark.asyncio
+async def test_react_loop_treats_background_command_as_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[dict[str, Any]] = []
+
+    class BackgroundCommandClient:
+        calls = 0
+
+        async def chat_stream(
+            self,
+            model: str,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+            context_length: int = 32768,
+        ) -> AsyncIterator[dict[str, Any]]:
+            self.calls += 1
+            if self.calls == 1:
+                yield {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "run_command",
+                                    "arguments": {"cmd": "node index.js"},
+                                }
+                            }
+                        ],
+                    }
+                }
+            else:
+                yield {"message": {"content": "The server is running."}}
+
+    client = BackgroundCommandClient()
+
+    async def emit(event: dict[str, Any]) -> None:
+        events.append(event)
+
+    monkeypatch.setattr(
+        "app.agent.loop.run_command",
+        lambda *_args: {
+            "command": "node index.js",
+            "cwd": ".",
+            "returncode": None,
+            "stdout": "",
+            "stderr": "",
+            "background": True,
+            "pid": 4321,
+            "message": "Process started successfully in the background (PID: 4321).",
+        },
+    )
+
+    await run_react_loop(
+        chat_id=91,
+        user_text="start the web server",
+        project_root=tmp_path,
+        model="qwen2.5-coder:7b",
+        context_length=32768,
+        ollama_client=client,  # type: ignore[arg-type]
+        history=[],
+        emit=emit,
+    )
+
+    tool_result = next(event for event in events if event.get("type") == "tool_result")
+    terminal_event = next(event for event in events if event.get("type") == "terminal_output")
+    assert tool_result["error"] is None
+    assert '"background": true' in tool_result["result"]
+    assert terminal_event["background"] is True
+    assert terminal_event["pid"] == 4321
+    assert client.calls == 2
 
 
 class _SingleEditOllamaClient:
@@ -395,14 +600,22 @@ async def test_git_snapshot_created(tmp_path: Path) -> None:
     snap_evt = next(e for e in events if e["type"] == "snapshot")
     assert snap_evt["sha"]
 
-    log_proc = subprocess.run(
-        ["git", "log", "-1", "--pretty=%s"],
+    head_proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
         check=True,
     )
-    assert log_proc.stdout.strip() == "snapshot: 42 turn 3"
+    private_ref = subprocess.run(
+        ["git", "rev-parse", "refs/forgegravity/42/3"],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert private_ref.stdout.strip() == snap_evt["sha"]
+    assert head_proc.stdout.strip()
     assert generated[-1]["snapshot_sha"] == snap_evt["sha"]
 
 
@@ -427,7 +640,7 @@ def test_undo_restores_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         edit_file(proj, "config.py", "PORT = 8000", "PORT = 9999")
         assert "PORT = 9999" in target.read_text(encoding="utf-8")
 
-        undo_res = client.post(f"/api/chats/{chat_id}/undo", json={"sha": snap_sha})
+        undo_res = client.post(f"/api/chats/{chat_id}/undo", json={"sha": snap_sha, "confirm_dirty": True})
         assert undo_res.status_code == 200
         assert undo_res.json()["ok"] is True
         assert target.read_text(encoding="utf-8") == "PORT = 8000\n"

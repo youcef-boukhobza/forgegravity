@@ -127,6 +127,11 @@
     "change_model": "Changer de modèle",
     "use_tools_instead_of_printing": "Veuillez utiliser les outils de fichiers pour créer ou modifier les fichiers au lieu d'afficher le code ici.",
     "code_hidden_in_project": "Le code est masqué dans la discussion du projet ; consultez l'éditeur pour les modifications.",
+    "code_lines_hidden": "{{count}} lignes masquées, Afficher",
+    "hide_code": "Masquer le code",
+    "thinking": "Réflexion",
+    "thought_for": "Réflexion pendant {{seconds}} s",
+    "jump_to_latest": "Aller au dernier message",
     "activity_count": "Activité des fichiers ({{count}})",
     "retry_attachments_unavailable": "Le contenu des fichiers de cette demande n'est plus disponible. Veuillez les joindre à nouveau.",
     "attached_files": "Fichiers joints :",
@@ -302,6 +307,7 @@
     "reason_placeholder": "Expliquez à l'agent pourquoi ou quoi faire à la place...",
     "skip_btn": "Ignorer",
     "submit_btn": "Valider",
+    "reject_btn": "Refuser",
     "shortcut_hint": "Raccourcis : 1–4 pour choisir · Entrée pour valider · Échap pour ignorer"
   },
   "ide": {
@@ -318,7 +324,8 @@
     "toggle_terminal": "Terminal",
     "status_thinking": "Réflexion...",
     "status_waiting_permission": "En attente d'autorisation...",
-    "status_running_command": "Exécution de la commande..."
+    "status_running_command": "Exécution de la commande...",
+    "status_loading_model": "Chargement du modèle..."
   },
   "git": {
     "not_initialized": "Initialisez Git d'abord pour activer les instantanés automatiques et Annuler.",

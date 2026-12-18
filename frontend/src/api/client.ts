@@ -96,6 +96,7 @@ export interface ChatSummary {
   project_id: number | null;
   title: string;
   model: string | null;
+  compressed_backup?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -108,6 +109,8 @@ export interface BackendMessage {
   tool_calls_json: string | null;
   tool_call_id: string | null;
   snapshot_sha?: string | null;
+  thinking?: string | null;
+  thinking_ms?: number | null;
   created_at: string;
 }
 
@@ -130,9 +133,26 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       init.signal.addEventListener("abort", () => controller.abort(), { once: true });
     }
   }
+  let sessionToken = sessionStorage.getItem("forgegravity_session_token");
+  const isPublicEndpoint = url === "/api/health" || url === "/api/bootstrap";
+  if (!sessionToken && !isPublicEndpoint) {
+    try {
+      const bootstrap = await fetch("/api/bootstrap", { credentials: "same-origin" });
+      if (bootstrap.ok) {
+        const data = await bootstrap.json() as { session_token: string };
+        sessionToken = data.session_token;
+        sessionStorage.setItem("forgegravity_session_token", data.session_token);
+      }
+    } catch {
+      // The request below will return the backend's explicit auth error.
+    }
+  }
   try {
     const res = await fetch(url, {
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(sessionToken ? { "X-Forgegravity-Token": sessionToken } : {}),
+      },
       ...init,
       signal: controller.signal,
     });
@@ -259,6 +279,11 @@ export const api = {
   compressChat: (chatId: number) =>
     apiFetch<{ ok: boolean; compressed: boolean; summary: string; message_count: number }>(
       `/api/chats/${chatId}/compress`,
+      { method: "POST" }
+    ),
+  uncompressChat: (chatId: number) =>
+    apiFetch<{ ok: boolean; uncompressed: boolean; message_count: number }>(
+      `/api/chats/${chatId}/uncompress`,
       { method: "POST" }
     ),
   undoChatSnapshot: (chatId: number, sha: string) =>

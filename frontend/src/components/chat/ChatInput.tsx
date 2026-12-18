@@ -81,6 +81,10 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
   const handleApprovalChange = async (mode: ApprovalMode) => {
     setApprovalMenuOpen(false);
     if (mode === approvalMode) return;
+    if (mode === "yolo" && window.prompt("Type YOLO to enable unrestricted editing") !== "YOLO") {
+      toast.error("YOLO mode was not enabled.");
+      return;
+    }
     setApprovalMode(mode);
     try {
       await api.updateSettings({ approval_mode: mode });
@@ -206,7 +210,7 @@ export function ChatInput({ onSend, onCancel, isStreaming, disabled }: ChatInput
   };
 
   return (
-    <div className="sticky bottom-4 z-20 mx-auto w-full max-w-[820px] px-4 pt-2">
+    <div className="sticky bottom-4 z-20 mx-auto w-full max-w-[820px] shrink-0 px-4 pt-2">
       <div className="relative">
         {/* @ Mention Autocomplete Popup (Project mode only) */}
         {!isGeneralChat && mentionMatch !== null && (

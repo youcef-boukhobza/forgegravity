@@ -6,6 +6,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 from sqlmodel import Session, SQLModel, create_engine, select, text
+from sqlalchemy import event
 
 from app.config import settings
 from app.models import MascotState, Project, Setting
@@ -21,6 +22,7 @@ def get_engine(db_url: str | None = None):
             echo=False,
             connect_args={"check_same_thread": False},
         )
+        _configure_sqlite(_engine)
         return _engine
     if _engine is None:
         _engine = create_engine(
@@ -28,7 +30,18 @@ def get_engine(db_url: str | None = None):
             echo=False,
             connect_args={"check_same_thread": False},
         )
+        _configure_sqlite(_engine)
     return _engine
+
+
+def _configure_sqlite(engine) -> None:
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.close()
 
 
 def init_db(db_url: str | None = None, default_project_path: Path | None = None) -> None:
@@ -38,6 +51,7 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
 
     # Lightweight column migrations for existing SQLite databases
     with engine.begin() as conn:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_chat_id_id_created_at ON messages(chat_id, id, created_at)"))
         model_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(models_cache)")).fetchall()}
         if model_cols and "supports_tools" not in model_cols:
             conn.execute(text("ALTER TABLE models_cache ADD COLUMN supports_tools BOOLEAN NOT NULL DEFAULT 1"))
@@ -46,6 +60,10 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             conn.execute(text("ALTER TABLE messages ADD COLUMN snapshot_sha TEXT"))
         if msg_cols and "tool_mode" not in msg_cols:
             conn.execute(text("ALTER TABLE messages ADD COLUMN tool_mode TEXT DEFAULT 'native'"))
+        if msg_cols and "thinking" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN thinking TEXT"))
+        if msg_cols and "thinking_ms" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN thinking_ms INTEGER"))
         chat_info = conn.execute(text("PRAGMA table_info(chats)")).fetchall()
         chat_cols = {row[1] for row in chat_info}
         if chat_cols and "compressed_backup" not in chat_cols:
@@ -88,6 +106,7 @@ def init_db(db_url: str | None = None, default_project_path: Path | None = None)
             "context_length": str(settings.default_context_length),
             "approval_mode": "auto",
             "smart_approval": "true",
+            "command_timeout_seconds": str(settings.command_timeout_seconds),
             "theme": "dark",
             "font_size": "medium",
             "language": "ar",

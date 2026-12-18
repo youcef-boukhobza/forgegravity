@@ -98,12 +98,18 @@ export function TerminalPanel() {
                     </span>
                     <span
                       className={`rounded-md px-1.5 py-0.5 text-[10.5px] ${
-                        entry.returncode === 0
-                          ? "bg-[#4ADE80]/15 text-[#86EFAC]"
-                          : "bg-[#F87171]/15 text-[#FCA5A5]"
+                        entry.streaming
+                          ? "bg-[#FF7A45]/15 text-[#FFB088]"
+                          : entry.returncode === 0
+                            ? "bg-[#4ADE80]/15 text-[#86EFAC]"
+                            : "bg-[#F87171]/15 text-[#FCA5A5]"
                       }`}
                     >
-                      exit {entry.returncode}
+                      {entry.streaming
+                        ? "running..."
+                        : entry.background
+                          ? `running · PID ${entry.pid}`
+                          : `exit ${entry.returncode}`}
                     </span>
                   </div>
                   {entry.stdout && (

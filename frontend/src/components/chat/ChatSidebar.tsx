@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArchiveRestore,
   CheckSquare,
   FolderTree,
   MessageSquare,
@@ -16,6 +17,7 @@ import { toast } from "sonner";
 import { api, type BackendMessage, type ChatSummary } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { FileExplorer } from "@/components/ide/FileExplorer";
+import { ChatActivityIndicator } from "@/components/chat/ChatActivityIndicator";
 import { GlassButton } from "@/components/ui/GlassButton";
 import { scaleIn } from "@/lib/motion";
 import { useAppStore, type ChatMessageItem, type ToolCallEntry } from "@/store/appStore";
@@ -77,6 +79,8 @@ export function hydrateMessages(rows: BackendMessage[]): ChatMessageItem[] {
         toolCalls: parsedTools,
         isStreaming: false,
         snapshotSha: row.snapshot_sha ?? null,
+        ...(row.thinking ? { thinking: row.thinking } : {}),
+        ...(row.thinking_ms != null ? { thinkingMs: row.thinking_ms } : {}),
       });
     } else if (row.role === "tool") {
       const last = items[items.length - 1];
@@ -132,9 +136,12 @@ export function ChatSidebar() {
     setActiveChatId,
     setActiveChatModel,
     setMessages,
+    setIsStreaming,
+    setAgentStatus,
     setPinnedFiles,
     clearMessages,
   } = useAppStore();
+  const chatStates = useAppStore((s) => s.chatStates);
 
   const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
   const [searchQuery, setSearchQuery] = useState("");
@@ -228,9 +235,19 @@ export function ChatSidebar() {
         api.getChatMessages(chat.id),
         api.listChatFiles(chat.id).catch(() => []),
       ]);
+      const runtime = useAppStore.getState().chatStates[chat.id];
+      const hydrated = hydrateMessages(rows);
+      const liveAssistant = runtime?.messages.at(-1);
+      if (runtime?.isStreaming && liveAssistant?.role === "assistant") {
+        const existingIndex = hydrated.findIndex((message) => message.id === liveAssistant.id);
+        if (existingIndex < 0) hydrated.push(liveAssistant);
+        else hydrated[existingIndex] = liveAssistant;
+      }
       setActiveChatId(chat.id);
       setActiveChatModel(chat.model);
-      setMessages(hydrateMessages(rows));
+      setMessages(hydrated);
+      setIsStreaming(runtime?.isStreaming ?? false);
+      setAgentStatus(runtime?.agentStatus ?? "idle", runtime?.agentStatusDetail);
       setPinnedFiles(files.filter((f) => f.pinned).map((f) => f.path));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errors.generic"));
@@ -313,7 +330,7 @@ export function ChatSidebar() {
       />
       <aside
         aria-label={t("sidebar.title")}
-        className="glass-surface fixed top-3 bottom-3 start-3 z-50 flex w-72 shrink-0 flex-col p-3 !rounded-2xl lg:sticky lg:top-[76px] lg:bottom-auto lg:z-20 lg:ms-3 lg:mb-3 lg:h-[calc(100vh-88px)]"
+        className="glass-surface fixed top-3 bottom-3 start-3 z-50 flex w-72 shrink-0 flex-col overflow-y-auto p-3 !rounded-2xl lg:sticky lg:top-0 lg:bottom-auto lg:z-20 lg:ms-3 lg:mb-3 lg:h-full"
       >
         {/* Top New Chat + Collapse */}
         <div className="flex items-center gap-2">
@@ -470,6 +487,10 @@ export function ChatSidebar() {
                                 isActive ? "text-[#FF7A45]" : "text-[#9CA3AF]"
                               }`}
                             />
+                            <ChatActivityIndicator
+                              isRunning={chatStates[chat.id]?.isStreaming ?? false}
+                              pendingApprovals={chatStates[chat.id]?.pendingApprovals.length ?? 0}
+                            />
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-[12.5px] font-medium text-[#E8EAED]">
                                 {displayTitle}
@@ -479,6 +500,30 @@ export function ChatSidebar() {
                               </p>
                             </div>
                           </button>
+
+                          {chat.compressed_backup && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.uncompressChat(chat.id);
+                                  const refreshed = await api.listChats(activeProject?.id ?? null);
+                                  setChats(refreshed);
+                                  if (activeChatId === chat.id) {
+                                    const msgs = await api.getChatMessages(chat.id);
+                                    setMessages(hydrateMessages(msgs));
+                                  }
+                                } catch (err) {
+                                  toast.error(err instanceof Error ? err.message : t("errors.generic"));
+                                }
+                              }}
+                              aria-label="Restore compressed messages"
+                              title="Restore compressed messages"
+                              className="shrink-0 cursor-pointer rounded-lg p-1 text-[#60A5FA] transition hover:bg-[#60A5FA]/15"
+                            >
+                              <ArchiveRestore className="h-3.5 w-3.5" />
+                            </button>
+                          )}
 
                           <button
                             type="button"

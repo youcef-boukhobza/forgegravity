@@ -167,6 +167,10 @@ export function ModelSettingsDialog({
 
   const handleApprovalModeChange = async (mode: ApprovalMode) => {
     if (mode === approvalMode) return;
+    if (mode === "yolo" && window.prompt("Type YOLO to enable unrestricted editing") !== "YOLO") {
+      toast.error("YOLO mode was not enabled.");
+      return;
+    }
     setApprovalMode(mode);
     try {
       await api.updateSettings({ approval_mode: mode });

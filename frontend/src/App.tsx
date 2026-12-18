@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LayoutGroup, MotionConfig } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { Toaster, toast } from "sonner";
+import { useShallow } from "zustand/react/shallow";
 import { api } from "@/api/client";
 import { forgeWs } from "@/api/ws";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatView } from "@/components/chat/ChatView";
 import { TopBar } from "@/components/chat/TopBar";
-import { CodeViewerPanel } from "@/components/ide/CodeViewerPanel";
-import { MascotController } from "@/components/mascot/MascotController";
+const CodeViewerPanel = lazy(() => import("@/components/ide/CodeViewerPanel").then((m) => ({ default: m.CodeViewerPanel })));
+const MascotController = lazy(() => import("@/components/mascot/MascotController").then((m) => ({ default: m.MascotController })));
 import { OnboardingWizard } from "@/components/onboarding/OnboardingWizard";
 import { ModelSettingsDialog } from "@/components/settings/ModelSettingsDialog";
 import { AmbientBackground } from "@/components/ui/AmbientBackground";
@@ -23,6 +24,8 @@ import {
   type ThemeMode,
   useAppStore,
 } from "@/store/appStore";
+import { dispatchWsEvent } from "@/store/eventDispatch";
+import type { RouterState } from "@/store/eventRouter";
 
 const queryClient = new QueryClient();
 
@@ -31,6 +34,7 @@ function ForgeAppShell() {
   const {
     onboardingCompleted,
     language,
+    theme,
     setConfig,
     setLanguage,
     setTheme,
@@ -43,6 +47,7 @@ function ForgeAppShell() {
     setProjectHasGit,
     setGitWarningVisible,
     setActiveChatId,
+    setChatStates,
     setActiveChatModel,
     setActiveToolMode,
     setChats,
@@ -51,10 +56,13 @@ function ForgeAppShell() {
     setActiveCommandApproval,
     setAgentStatus,
     openEditorFile,
+    appendTerminalChunk,
     addTerminalEntry,
     setPinnedFiles,
     clearMessages,
     appendToken,
+    appendThinkingDelta,
+    completeThinking,
     addToolCall,
     attachDiffApproval,
     resolveToolCall,
@@ -64,13 +72,62 @@ function ForgeAppShell() {
     setCommandPaletteOpen,
     setOpenProjectModalOpen,
     setShortcutsOpen,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      onboardingCompleted: s.onboardingCompleted,
+      language: s.language,
+      theme: s.theme,
+      setConfig: s.setConfig,
+      setLanguage: s.setLanguage,
+      setTheme: s.setTheme,
+      setFontSize: s.setFontSize,
+      setMascotSounds: s.setMascotSounds,
+      setHardwareProfile: s.setHardwareProfile,
+      setActiveProject: s.setActiveProject,
+      setProjects: s.setProjects,
+      setProjectFiles: s.setProjectFiles,
+      setProjectHasGit: s.setProjectHasGit,
+      setGitWarningVisible: s.setGitWarningVisible,
+      setActiveChatId: s.setActiveChatId,
+      setChatStates: s.setChatStates,
+      setActiveChatModel: s.setActiveChatModel,
+      setActiveToolMode: s.setActiveToolMode,
+      setChats: s.setChats,
+      setAvailableModels: s.setAvailableModels,
+      setWsConnected: s.setWsConnected,
+      setActiveCommandApproval: s.setActiveCommandApproval,
+      setAgentStatus: s.setAgentStatus,
+      openEditorFile: s.openEditorFile,
+      appendTerminalChunk: s.appendTerminalChunk,
+      addTerminalEntry: s.addTerminalEntry,
+      setPinnedFiles: s.setPinnedFiles,
+      clearMessages: s.clearMessages,
+      appendToken: s.appendToken,
+      appendThinkingDelta: s.appendThinkingDelta,
+      completeThinking: s.completeThinking,
+      addToolCall: s.addToolCall,
+      attachDiffApproval: s.attachDiffApproval,
+      resolveToolCall: s.resolveToolCall,
+      attachSnapshotSha: s.attachSnapshotSha,
+      finishAssistantMessage: s.finishAssistantMessage,
+      appendErrorMessage: s.appendErrorMessage,
+      setCommandPaletteOpen: s.setCommandPaletteOpen,
+      setOpenProjectModalOpen: s.setOpenProjectModalOpen,
+      setShortcutsOpen: s.setShortcutsOpen,
+    }))
+  );
 
   const [forceWizard, setForceWizard] = useState(false);
   const [modelSettingsOpen, setModelSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"models" | "agent" | "appearance">("models");
   const recoveryTimerRef = useRef<number | null>(null);
   const interruptedMessageIdRef = useRef<string | null>(null);
+  const routerStateRef = useRef<RouterState>({
+    chats: {},
+    activeChatId: null,
+    toasts: [],
+    systemMessages: [],
+  });
 
   const openSettings = (tab: "models" | "agent" | "appearance" = "models") => {
     setSettingsTab(tab);
@@ -194,7 +251,7 @@ function ForgeAppShell() {
     setActiveToolMode,
   ]);
 
-  // Global Hotkeys: Ctrl+K, Ctrl+N, Ctrl+O, Ctrl+,, Ctrl+/, Esc
+  // Global Hotkeys: Ctrl+K, Ctrl+Shift+N, Ctrl+O, Ctrl+,, Ctrl+/, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -219,7 +276,7 @@ function ForgeAppShell() {
         setShortcutsOpen(true);
         return;
       }
-      if (mod && e.key.toLowerCase() === "n") {
+      if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         const st = useAppStore.getState();
         void api
@@ -324,9 +381,32 @@ function ForgeAppShell() {
       }
     });
     const unsubEvents = forgeWs.onEvent((evt) => {
-      const currentActiveChatId = useAppStore.getState().activeChatId;
+      const state = useAppStore.getState();
+      const currentActiveChatId = state.activeChatId;
+      routerStateRef.current.activeChatId = currentActiveChatId;
+      const shouldHandleActiveEvent = dispatchWsEvent(
+        evt,
+        routerStateRef.current,
+        currentActiveChatId
+      );
+      setChatStates({ ...routerStateRef.current.chats });
+
+      if (evt.type === "error" && !("chat_id" in evt && evt.chat_id != null)) {
+        toast.error(evt.message);
+        appendErrorMessage(evt.message);
+        return;
+      }
+
+      if (!shouldHandleActiveEvent) return;
       switch (evt.type) {
         case "chat_meta":
+          if (
+            currentActiveChatId !== null &&
+            currentActiveChatId !== 0 &&
+            evt.chat_id !== currentActiveChatId
+          ) {
+            break;
+          }
           setActiveChatId(evt.chat_id);
           setActiveChatModel(evt.model);
           if (!evt.general_chat && typeof evt.has_git === "boolean") {
@@ -341,21 +421,20 @@ function ForgeAppShell() {
             .catch(() => {});
           break;
         case "token":
-          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
-            break;
-          }
           setAgentStatus("idle", null);
-          setActiveChatId(evt.chat_id);
           appendToken(evt.delta);
+          break;
+        case "thinking_delta":
+          appendThinkingDelta(evt.delta);
+          break;
+        case "thinking_done":
+          completeThinking(evt.duration_ms);
           break;
         case "tool_call":
           setAgentStatus("idle", null);
           addToolCall({ callId: evt.call_id, name: evt.name, args: evt.args });
           break;
         case "approval_request":
-          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
-            break;
-          }
           if (evt.tool_name === "edit_file" || evt.tool_name === "create_file" || evt.tool_name === "write_file") {
             attachDiffApproval(evt.call_id, {
               requestId: evt.request_id,
@@ -376,6 +455,7 @@ function ForgeAppShell() {
           }
           break;
         case "tool_result": {
+          setAgentStatus("thinking", null);
           resolveToolCall(evt.call_id, evt.result, evt.error);
           if (
             !evt.error &&
@@ -409,22 +489,33 @@ function ForgeAppShell() {
         case "agent_status":
           setAgentStatus(evt.status, evt.detail ?? null);
           break;
+        case "terminal_chunk":
+          setAgentStatus("running_command", evt.cmd ?? null);
+          appendTerminalChunk({
+            callId: evt.call_id,
+            stream: evt.stream,
+            data: evt.data,
+            cmd: evt.cmd,
+            cwd: evt.cwd,
+          });
+          break;
         case "terminal_output":
+          setAgentStatus("running_command", evt.cmd);
           addTerminalEntry({
+            callId: evt.call_id,
             cmd: evt.cmd,
             cwd: evt.cwd ?? ".",
             stdout: evt.stdout,
             stderr: evt.stderr,
             returncode: evt.returncode,
+            background: evt.background,
+            pid: evt.pid,
           });
           break;
         case "tool_parse_warning":
           toast.warning(t("chat.tool_parse_warning"));
           break;
         case "snapshot":
-          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
-            break;
-          }
           attachSnapshotSha(evt.sha);
           break;
         case "git_warning":
@@ -442,9 +533,6 @@ function ForgeAppShell() {
           appendErrorMessage(evt.message);
           break;
         case "done":
-          if (currentActiveChatId !== null && evt.chat_id !== currentActiveChatId) {
-            break;
-          }
           if (recoveryTimerRef.current !== null) {
             window.clearTimeout(recoveryTimerRef.current);
             recoveryTimerRef.current = null;
@@ -472,6 +560,7 @@ function ForgeAppShell() {
     t,
     setWsConnected,
     setActiveChatId,
+    setChatStates,
     setActiveChatModel,
     setActiveToolMode,
     setProjectHasGit,
@@ -479,10 +568,13 @@ function ForgeAppShell() {
     setActiveCommandApproval,
     setAgentStatus,
     openEditorFile,
+    appendTerminalChunk,
     addTerminalEntry,
     setProjectFiles,
     setChats,
     appendToken,
+    appendThinkingDelta,
+    completeThinking,
     addToolCall,
     attachDiffApproval,
     resolveToolCall,
@@ -494,7 +586,7 @@ function ForgeAppShell() {
   const showOnboarding = onboardingCompleted === false || forceWizard;
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden">
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden">
       <AmbientBackground />
 
       {onboardingCompleted === null ? (
@@ -511,12 +603,12 @@ function ForgeAppShell() {
             onOpenSetup={() => setForceWizard(true)}
             onOpenModelSettings={() => openSettings("models")}
           />
-          <div className="relative flex min-h-[calc(100vh-76px)] items-start gap-2">
+          <div className="relative flex flex-1 overflow-hidden">
             <ChatSidebar />
             <ChatView onOpenModelSettings={() => openSettings("models")} />
-            <CodeViewerPanel />
+            <Suspense fallback={null}><CodeViewerPanel /></Suspense>
           </div>
-          <MascotController onOpenSettings={() => openSettings("models")} />
+          <Suspense fallback={null}><MascotController onOpenSettings={() => openSettings("models")} /></Suspense>
           <ModelSettingsDialog
             open={modelSettingsOpen}
             initialTab={settingsTab}
@@ -535,10 +627,13 @@ function ForgeAppShell() {
       )}
 
       <Toaster
-        theme="dark"
+        theme={theme}
         position={language === "ar" ? "top-left" : "top-right"}
         toastOptions={{
-          className: "glass-elevated !text-[#E8EAED] !border-white/15",
+          className:
+            theme === "light"
+              ? "border border-black/10 bg-white/95 text-[#111827] shadow-lg"
+              : "glass-elevated !text-[#E8EAED] !border-white/15",
         }}
       />
     </div>

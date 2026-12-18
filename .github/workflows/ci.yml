@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main, release-hardening]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+      - name: Backend lint (soft)
+        run: |
+          if command -v ruff > /dev/null 2>&1; then
+            ruff check app tests
+          else
+            echo "::warning::ruff not installed — skipping"
+          fi
+      - run: pytest tests -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Frontend lint (soft)
+        run: |
+          if [ -f node_modules/.bin/eslint ]; then
+            npm run lint
+          else
+            echo "::warning::eslint not installed — skipping"
+          fi
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:offline

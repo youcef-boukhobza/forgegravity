@@ -24,7 +24,7 @@ export function KeyboardShortcutsDialog() {
 
   const items = [
     { keys: "Ctrl + K", label: t("shortcuts.palette") },
-    { keys: "Ctrl + N", label: t("shortcuts.new_chat") },
+    { keys: "Ctrl + Shift + N", label: t("shortcuts.new_chat") },
     { keys: "Ctrl + O", label: t("shortcuts.open_project") },
     { keys: "Ctrl + ,", label: t("shortcuts.settings") },
     { keys: "Ctrl + /", label: t("shortcuts.help") },

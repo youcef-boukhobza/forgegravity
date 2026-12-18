@@ -5,6 +5,8 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.pytest_cache
+*.tsbuildinfo
 .ruff_cache/
 .mypy_cache/
 

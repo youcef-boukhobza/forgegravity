@@ -50,11 +50,19 @@ class OllamaClient:
 
     def __init__(self, host: str = "http://localhost:11434") -> None:
         self.host = host.rstrip("/")
-        self._client = ollama.AsyncClient(host=self.host)
+        self._client = ollama.AsyncClient(host=self.host, timeout=180.0)
+
+    async def aclose(self) -> None:
+        """Close the underlying Ollama SDK client."""
+        close = getattr(self._client, "close", None)
+        if close is not None:
+            result = close()
+            if asyncio.iscoroutine(result):
+                await result
 
     async def check_health(self) -> dict[str, Any]:
         """Return Ollama connectivity status, server version, and installed models."""
-        async with httpx.AsyncClient(timeout=3.0) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.0), follow_redirects=False) as http:
             version_resp = await http.get(f"{self.host}/api/version")
             version_resp.raise_for_status()
             version_data = version_resp.json()
@@ -89,7 +97,7 @@ class OllamaClient:
             if http is not None:
                 resp = await http.post(f"{self.host}/api/show", json={"model": model_name}, timeout=5.0)
             else:
-                async with httpx.AsyncClient(timeout=5.0) as client:
+                async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
                     resp = await client.post(f"{self.host}/api/show", json={"model": model_name})
             if resp.status_code != 200:
                 return None, None
