@@ -21,7 +21,7 @@
 | البند | الحكم السابق | الإصلاح | commit | نتيجة |
 |---|---|---|---|---|
 | T07 | RISKY | fixed (`_extract_hostname` عبر `urlparse`، إزالة `testserver` من `ALLOWED_HOSTNAMES` ومن middleware و`/ws`، إنشاء `conftest.py` بـ `AuthedTestClient` + `test_auth_get.py`) | `-` (git lock blocked) | 220/220 pytest pass (6/6 new auth tests) |
-| A npm run | RISKY | fixed (`_SAFE_NPM_SCRIPTS` allowlist في `validate_command` + حظر `*` + tests في `test_security.py`) | `-` (git lock blocked) | tests pass |
+| A npm run | RISKY | fixed (`_SAFE_NPM_SCRIPTS` allowlist تشمل `dev`/`start`/`serve` في `validate_command` + حظر `*`/`evil`/`deploy`/`postinstall` + `test_safe_npm_dev_start_serve_allowed` في `test_security.py`) | `-` (git lock blocked) | 84 passed (npm/security) |
 | C timeout | PARTIAL | fixed (`_SERVER_COMMAND_PATTERNS` تشمل `http.server`/`vite`/`uvicorn`/`flask`/`next dev`/`nuxt dev`/`ng serve`/`docker compose up` بانتظار `0.5s` + احترام `settings.command_timeout_seconds` عند `timeout=None` + 4 tests جديدة) | `-` (git lock blocked) | tests pass |
 | B smart approval | INTENTIONAL | kept + documented (تعليق في `loop.py`، إعادة تسمية الاختبار + `test_approval_mode_matrix`، جدول Approval Modes في `README.md`؛ أُبقي `edit_file` بـ `auto, smart=False -> False` كي لا ينكسر الاختبار الأصلي `test_approval_flow_auto`) | `-` (git lock blocked) | tests pass |
 | T15 lint | BLOCKED | BLOCKED (offline: لا يوجد `pip.exe` في `.venv`، و`npm install -D eslint` فشل بـ `ENOTFOUND`)؛ أُضيفت خطوات lint ناعمة (`soft`) في `.github/workflows/ci.yml` وقسم `Local lint setup` في `README.md` | `-` (git lock blocked) | CI soft config ready |

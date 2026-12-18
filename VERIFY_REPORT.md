@@ -260,9 +260,8 @@ bootstrap  evil Origin         -> 403
   - أُنشئ `backend/tests/conftest.py` (`AuthedTestClient` + `client` fixture يرسل `Host: 127.0.0.1:8000` والتوكن لكل من HTTP وWebSocket) وحُدِّثت ملفات الاختبار الـ 11 و`FakeWebSocket` في `test_round3_proof.py`.
   - أُضيف `backend/tests/test_auth_get.py` (6 اختبارات: بلا token، مع token، `Host: testserver`، `[::1]`، `[::1]:8000`، `evil.com`) وكلها `PASS`.
 - **A `npm run` denylist — `FIXED`** | commit: `-` (sandbox lock)
-  - أُضيف `_SAFE_NPM_SCRIPTS` allowlist (`test`, `test:unit`, `test:e2e`, `test:offline`, `build`, `lint`, `typecheck`, `check`, `format:check`) داخل `validate_command()` في `backend/app/security.py`، مع حظر wildcards (`*`) وأي script خارج القائمة.
-  - أُضيفت/أُعيدت الاختبارات في `backend/tests/test_security.py` (`npm run build`/`test` مسموحان، `evil`/`deploy`/`postinstall`/`*`/`build && rm -rf /` محظورة).
-  - **ملاحظة للمراجعة:** وفق allowlist الحرفي أعلاه، `npm run dev`/`npm run start`/`npm run serve` محظورة حاليًا في `validate_command` رغم وجودها في `_SERVER_COMMAND_PATTERNS`؛ يمكن إضافتها إذا رغبت السماح للوكيل بتشغيلها.
+  - أُضيف `_SAFE_NPM_SCRIPTS` allowlist (`test`, `test:unit`, `test:e2e`, `test:offline`, `build`, `lint`, `typecheck`, `check`, `format:check`, `dev`, `start`, `serve`) داخل `validate_command()` في `backend/app/security.py`، مع حظر wildcards (`*`) وأي script خارج القائمة (`evil`/`deploy`/`postinstall`).
+  - أُضيفت/أُعيدت الاختبارات في `backend/tests/test_security.py` بما فيها `test_safe_npm_dev_start_serve_allowed` (`84 passed` لـ `npm or validate_command or security`).
 - **C `run_command` timeout & server detection — `FIXED`** | commit: `-` (sandbox lock)
   - حُوِّلت `_SERVER_COMMAND` إلى `_SERVER_COMMAND_PATTERNS` + `_is_server_command(cmd)` في `backend/app/agent/tools.py` مع انتظار `0.5s` قبل الإرجاع كخلفية، وإضافة `background: False` عند خروج السيرفر سريعًا، واحترام `settings.command_timeout_seconds` كافتراضي عند `timeout=None`.
   - أُضيفت الاختبارات في `backend/tests/test_m1_tools_and_approval.py`: `test_run_command_http_server_starts_in_background`, `test_run_command_vite_starts_in_background`, `test_run_command_non_server_times_out`, `test_run_command_kills_child_processes` (عبر `psutil`).

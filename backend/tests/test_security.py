@@ -80,6 +80,12 @@ def test_safe_commands_allowed() -> None:
     validate_command("npm run test")
 
 
+def test_safe_npm_dev_start_serve_allowed() -> None:
+    validate_command("npm run dev")
+    validate_command("npm run start")
+    validate_command("npm run serve")
+
+
 def test_npm_wildcard_blocked() -> None:
     with pytest.raises(SecurityError):
         validate_command("npm run *")

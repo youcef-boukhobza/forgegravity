@@ -26,6 +26,9 @@ _SAFE_NPM_SCRIPTS: frozenset[str] = frozenset({
     "typecheck",
     "check",
     "format:check",
+    "dev",
+    "start",
+    "serve",
 })
 
 _DENYLIST_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
